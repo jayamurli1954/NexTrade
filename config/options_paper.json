@@ -61,6 +61,19 @@
       "profit_lock": null
     },
     {
+      "name": "positional_straddle_nifty",
+      "type": "positional_straddle",
+      "enabled": true,
+      "symbol": "NIFTY",
+      "entry": "09:30",
+      "exit": "15:10",
+      "entry_days_before_expiry": 1,
+      "sl_pct": 80,
+      "trail_sl_to_cost": false,
+      "lots": 1,
+      "profit_lock": null
+    },
+    {
       "name": "premium_strangle_nifty",
       "type": "premium_strangle",
       "enabled": false,
@@ -74,5 +87,6 @@
       "profit_lock": null
     }
   ],
-  "_profit_lock_help": "Optional per strategy: \"profit_lock\": {\"trigger\": 1500, \"lock\": 500, \"step\": 500, \"increment\": 250} (INR, position MTM). null = off. Backtests 2026-11-22: hurts the straddle, neutral on strangles (docs/TIMED_STRADDLE_RESEARCH.md section 9)."
+  "_profit_lock_help": "Optional per strategy: \"profit_lock\": {\"trigger\": 1500, \"lock\": 500, \"step\": 500, \"increment\": 250} (INR, position MTM). null = off. Backtests 2026-11-22: hurts the straddle, neutral on strangles (docs/TIMED_STRADDLE_RESEARCH.md section 9).",
+  "_positional_help": "positional_straddle: sells the ATM straddle at 'entry' exactly entry_days_before_expiry calendar days before the weekly expiry (1 = Monday for a Tuesday expiry; skipped if that day is a weekend/holiday), holds overnight with the per-leg stop watched from 09:15, exits at 'exit' on expiry day. Research: docs/TIMED_STRADDLE_RESEARCH.md section 13. The dashboard Stop button squares it off."
 }

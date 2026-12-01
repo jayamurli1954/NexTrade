@@ -93,6 +93,15 @@ class TimedStraddlePaper:
         nfo = [lg.token for lg in self.s.legs if lg.open]
         return nse, nfo
 
+    @property
+    def watch_from_hm(self):
+        """Earliest time the runner must start polling for this strategy (entry time by default)."""
+        return self.p.entry_hm
+
+    def _exit_due(self, m: int, exit_m: int) -> bool:
+        """Hard time exit check for an OPEN position (positional strategies only exit on expiry day)."""
+        return m >= exit_m
+
     def _mins(self, now: datetime) -> int:
         return now.hour * 60 + now.minute
 
@@ -179,7 +188,7 @@ class TimedStraddlePaper:
         if self.s.phase != "OPEN":
             return
 
-        if m >= exit_m:
+        if self._exit_due(m, exit_m):
             self._close_all(quotes, spot, vix, now, "time")
             return
 
@@ -309,6 +318,8 @@ class TimedStraddlePaper:
             "fill_vs_model_points": round(credit - model_credit, 2) if model_credit is not None else "",
             "legs": ";".join(f"{lg.symbol}:{lg.entry}->{lg.exit}({lg.exit_reason})" for lg in self.s.legs),
         }
+        n_out, out_s, out_open = self.ledger.outage_totals()
+        row.update(quote_outages=n_out, quote_outage_s=out_s, outage_while_open=out_open)
         self.ledger.event("day_done", **row)
         self.ledger.write_summary(row)
         self._persist()

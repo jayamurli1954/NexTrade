@@ -383,6 +383,52 @@ is roughly **₹300–400/day in the 3–13-days-to-expiry window and about brea
 measurement (no intraday data after Oct 2024). It is worth paper trading, restricted to the last ~2 weeks before the
 monthly expiry.
 
+## 13. Re-centring straddle and 2-day positional straddle on real prices (V1, 2026-12-01)
+
+**Code:** `research/real_options/variants.py`, runner `research/run_real_variants.py`, tests
+`tests/test_real_variants.py`. Same data, fills and charges as §11 (NIFTY, 2020-01 → 2024-10, 1 lot of 65).
+
+* **Re-centring straddle (intraday):** sell the ATM straddle; whenever spot moves `shift` points from the current
+  centre, roll to the new ATM — both legs, or only the tested leg — up to 3 times a day; optional ±₹3,250 MTM exit.
+* **Positional straddle:** sell the ATM straddle at 09:30 one, two or three sessions before the weekly expiry,
+  hold overnight, per-leg stop on 1-minute highs every session (an overnight gap through the stop is paid at the next
+  open), exit 15:10 on expiry day.
+
+| Run (0.5 pt slippage) | Trades | Net | PF | Max DD | 2020 | 2021 | 2022 | 2023 | 2024 |
+|---|---|---|---|---|---|---|---|---|---|
+| Current 09:20 straddle (SL 25%, trail) | 1,195 | +₹1.03 L | 1.10 | −₹90k | +42k | +78k | +44k | **−68k** | +7k |
+| Current 11:00 straddle (SL 40%) | 1,195 | +₹1.28 L | 1.18 | −₹57k | +63k | +96k | −12k | −17k | −2k |
+| Best re-centring (09:20, shift 100, both legs, ±₹3,250) | 1,195 | **−₹1.41 L** | 0.88 | −₹1.45 L | −17k | −2k | −41k | −29k | −52k |
+| Positional D-1 (Wed 09:30 → Thu 15:10), SL 80% | 252 | **+₹1.96 L** | 1.95 | **−₹20k** | +27k | +40k | +94k | +18k | +16k |
+| Positional D-1, SL 40% | 252 | +₹1.99 L | 1.61 | −₹28k | +63k | +56k | +39k | +23k | +18k |
+| Positional D-2 (Tue 09:30 → Thu 15:10), SL 80% | 250 | +₹2.65 L | 1.82 | −₹65k | +78k | +65k | +10k | +36k | +77k |
+| Positional D-2, SL 40% | 250 | +₹2.23 L | 1.50 | −₹29k | +38k | +85k | +12k | +25k | +63k |
+| Positional D-3, SL 40% | 248 | +₹2.80 L | 1.57 | −₹41k | +43k | +91k | +45k | −1k | +1.02 L |
+| Positional D-1 / D-2 / D-3, **no stop** | ~250 | −₹51k / +₹1.62 L / −₹54k | ≈1 | −₹84k to −₹1.6 L | | | | | |
+
+At 0.25 pt slippage the intraday straddles roughly double (+₹1.97 L / +₹2.03 L) and the best re-centring is about
+breakeven (−₹10k); positional runs change little (+₹2.06 L for D-1 SL 80%) because they trade 4 fills a week, not 4+ a day.
+All 16 re-centring settings lost at 0.5 pt (−₹1.4 L to −₹4.9 L); full tables are in
+`research/data/real_variants/summary_nifty_slip*.csv`.
+
+**Check:** with no stop, the positional result must equal the credit minus the straddle's intrinsic value at 15:10 on
+expiry. Engine vs that independent figure over 250 cycles: correlation 0.9994, mean difference −0.7 pt (time value
+left at 15:10 plus slippage).
+
+**Reading it:**
+1. **Re-centring is rejected.** Each roll buys back the tested leg after the move and resells at the new ATM, paying
+   spread and charges four times; NIFTY reverses often enough that the rolls lock in losses (charges alone ₹1.7–4.7 L over
+   the period). It does not fix the trend-day problem.
+2. **The positional straddle is the first variant that is positive in every year 2020–2024 with stops**, including
+   2022–2023 when every intraday variant lost. It collects overnight theta, which intraday straddles never hold.
+   The stop matters: without one, D-1 and D-3 lose.
+3. **Calendar caveat:** this data has Thursday expiries. NIFTY now expires on Tuesday, so D-1 = Monday entry (no
+   weekend), but **D-2 now means a Friday entry held over the weekend** — weekend gaps are not in this test.
+   D-1 SL 80% is the cleanest match to today's calendar.
+4. **Not measured:** Nov 2024 → today (no 1-minute data; lot size, expiry-day margin and ELM rules changed), and margin:
+   an overnight naked NIFTY straddle needs roughly ₹2–2.5 L per lot, so D-1 SL 80% averaged ~₹39k/year on that
+   (≈15–20%) with a −₹20k worst drawdown. Next step is paper trading it, not live.
+
 ## Reproducing
 
 ```
@@ -396,6 +442,7 @@ python -m research.real_options.store --zip "D:/Download/archive (1).zip" --unde
 python -m research.run_timed_straddle_backtest --source real --symbol BANKNIFTY --start 2020-01-01 --end 2024-10-31
 python -m research.download_nse_fo_bhavcopy --start 2024-11-01        # daily NSE option prices, resumable
 python -m research.run_timed_straddle_backtest --strategy premium_strangle --start 2019-02-11 --expiry-day-only     --entry 10:00 --exit 15:00 --target-premium 50 --sl-pct 30 --leg-target-pct 99 --adjustments 0 --no-trail     --hedge-premium 0.8 --target 3250 --max-loss 3250
-python -m pytest -p no:asyncio tests/test_timed_straddle_research.py
+python -m research.run_real_variants                 # §13, add --slip 0.25
+python -m pytest -p no:asyncio tests/test_timed_straddle_research.py tests/test_real_variants.py
 ```
 Outputs go to `research/data/timed_straddle/` (git-ignored).

@@ -6,6 +6,7 @@ workbook saved under ``reports/options/``.
 
 from __future__ import annotations
 
+import json
 from datetime import date
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -26,7 +27,8 @@ def load_summary(log_dir: Path = DEFAULT_DIR) -> pd.DataFrame:
     if df.empty:
         return df
     df["date"] = pd.to_datetime(df["date"]).dt.date
-    for c in ("entry_credit", "gross_points", "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points"):
+    for c in ("entry_credit", "gross_points", "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points",
+              "quote_outages", "quote_outage_s"):
         if c in df.columns:
             df[c] = pd.to_numeric(df[c], errors="coerce")
     # A restarted day may append a second row for the same strategy/day: keep the last one.
@@ -61,8 +63,34 @@ def strategy_stats(df: pd.DataFrame) -> List[Dict[str, Any]]:
             "charges": round(float(g["charges"].sum()), 2),
             "avg_fill_vs_model_pts": (round(float(g["fill_vs_model_points"].mean()), 2)
                                       if g["fill_vs_model_points"].notna().any() else None),
+            "days_with_outage": (int((g["quote_outages"].fillna(0) > 0).sum())
+                                 if "quote_outages" in g.columns else 0),
         })
     return rows
+
+
+def load_outages(log_dir: Path = DEFAULT_DIR) -> pd.DataFrame:
+    """Every ``quote_outage`` event from the per-strategy event logs (also covers skipped days)."""
+    rows = []
+    for path in sorted(Path(log_dir).glob("*_events.jsonl")):
+        with path.open(encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("kind") != "quote_outage":
+                    continue
+                rows.append({
+                    "date": str(rec.get("start", ""))[:10], "strategy": rec.get("strategy"),
+                    "start": str(rec.get("start", ""))[11:19], "end": str(rec.get("end", ""))[11:19],
+                    "seconds": rec.get("seconds"), "phase_at_start": rec.get("phase_at_start"),
+                    "position_open": rec.get("position_open"),
+                    "ongoing_at_exit": rec.get("ongoing_at_exit"), "reason": rec.get("reason"),
+                })
+    cols = ["date", "strategy", "start", "end", "seconds", "phase_at_start", "position_open",
+            "ongoing_at_exit", "reason"]
+    return pd.DataFrame(rows, columns=cols)
 
 
 def daily_table(df: pd.DataFrame) -> pd.DataFrame:
@@ -101,8 +129,11 @@ def write_excel(log_dir: Path = DEFAULT_DIR, out_dir: Path = REPORT_DIR, asof: O
     path = out_dir / f"Options_Paper_Report_{(asof or date.today()).strftime('%Y%m%d')}.xlsx"
     stats = pd.DataFrame(strategy_stats(df))
     dt = daily_table(df).reset_index()
-    trades = df[["date", "strategy", "symbol", "expiry", "atm", "entry_credit", "exit_reason", "gross_points",
-                 "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points", "legs"]].copy()
+    trade_cols = ["date", "strategy", "symbol", "expiry", "atm", "entry_credit", "exit_reason", "gross_points",
+                  "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points",
+                  "quote_outages", "quote_outage_s", "outage_while_open", "legs"]
+    trades = df[[c for c in trade_cols if c in df.columns]].copy()
+    outages = load_outages(log_dir)
     legs_rows = []
     for _, r in df.iterrows():
         for part in str(r.get("legs", "") or "").split(";"):
@@ -118,6 +149,7 @@ def write_excel(log_dir: Path = DEFAULT_DIR, out_dir: Path = REPORT_DIR, asof: O
         dt.to_excel(xw, sheet_name="Daily & Cumulative", index=False)
         trades.to_excel(xw, sheet_name="Strategy-days", index=False)
         pd.DataFrame(legs_rows).to_excel(xw, sheet_name="Legs", index=False)
+        outages.to_excel(xw, sheet_name="Quote outages", index=False)
         for ws in xw.book.worksheets:
             for col in ws.columns:
                 width = max(len(str(c.value)) if c.value is not None else 0 for c in col)

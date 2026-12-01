@@ -429,7 +429,7 @@ def test_report_daily_cumulative_drawdown_and_excel(tmp_path):
     assert a["win_rate_pct"] == 50.0 and a["worst_day"] == -1200
     x = write_excel(tmp_path, out_dir=tmp_path / "out")
     wb = openpyxl.load_workbook(x)
-    assert wb.sheetnames == ["Summary", "Daily & Cumulative", "Strategy-days", "Legs"]
+    assert wb.sheetnames == ["Summary", "Daily & Cumulative", "Strategy-days", "Legs", "Quote outages"]
     assert wb["Legs"].max_row == 2
 
 
