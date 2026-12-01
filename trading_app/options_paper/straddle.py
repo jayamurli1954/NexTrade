@@ -93,6 +93,15 @@ class TimedStraddlePaper:
         nfo = [lg.token for lg in self.s.legs if lg.open]
         return nse, nfo
 
+    @property
+    def watch_from_hm(self):
+        """Earliest time the runner must start polling for this strategy (entry time by default)."""
+        return self.p.entry_hm
+
+    def _exit_due(self, m: int, exit_m: int) -> bool:
+        """Hard time exit check for an OPEN position (positional strategies only exit on expiry day)."""
+        return m >= exit_m
+
     def _mins(self, now: datetime) -> int:
         return now.hour * 60 + now.minute
 
@@ -179,7 +188,7 @@ class TimedStraddlePaper:
         if self.s.phase != "OPEN":
             return
 
-        if m >= exit_m:
+        if self._exit_due(m, exit_m):
             self._close_all(quotes, spot, vix, now, "time")
             return
 

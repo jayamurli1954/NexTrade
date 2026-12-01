@@ -34,6 +34,8 @@ from trading_app.options_paper.ledger import PaperLedger
 from trading_app.options_paper.quotes import AngelQuoteSource
 from research.timed_straddle.profit_lock import ProfitLockRule
 from research.timed_straddle.strangle import PremiumStrangleParams
+from research.real_options.variants import PositionalStraddleParams
+from trading_app.options_paper.positional import PositionalStraddlePaper
 from trading_app.options_paper.premium_strangle import PremiumStranglePaper
 from trading_app.options_paper.straddle import TimedStraddlePaper
 
@@ -142,7 +144,8 @@ def check(symbol: str) -> int:
 
 
 STRATEGY_TYPES = {"timed_straddle": (TimedStraddleParams, TimedStraddlePaper),
-                  "premium_strangle": (PremiumStrangleParams, PremiumStranglePaper)}
+                  "premium_strangle": (PremiumStrangleParams, PremiumStranglePaper),
+                  "positional_straddle": (PositionalStraddleParams, PositionalStraddlePaper)}
 
 
 def spec_to_params(spec: dict):
@@ -156,7 +159,10 @@ def spec_to_params(spec: dict):
               trail_sl_to_cost=spec.get("trail_sl_to_cost", True), target_rupees=spec.get("target"),
               max_loss_rupees=spec.get("max_loss"), lots=int(spec.get("lots", 1)),
               profit_lock=ProfitLockRule.parse(spec.get("profit_lock")))
-    if kind == "timed_straddle":
+    if kind == "positional_straddle":
+        kw.update(sl_pct=float(spec.get("sl_pct", 80.0)),
+                  entry_days_before_expiry=int(spec.get("entry_days_before_expiry", 1)))
+    elif kind == "timed_straddle":
         kw.update(sl_pct=float(spec.get("sl_pct", 25.0)), points_from_atm=float(spec.get("points", 0.0)),
                   buy_wings=spec.get("wings") is not None, wing_points=float(spec.get("wings") or 500.0),
                   max_dte=None if spec.get("max_dte") is None else int(spec["max_dte"]))
@@ -209,7 +215,7 @@ def run_strategies(strategies, quotes_src, today: date, poll: float, clock=datet
     ``should_stop()`` True -> square off open legs and return (dashboard Stop button).
     ``on_cycle(quotes)`` runs after every cycle (lock heartbeat, dashboard status cache).
     """
-    first_entry = min(_at(today, s.p.entry_hm) for s in strategies)
+    first_entry = min(_at(today, getattr(s, "watch_from_hm", s.p.entry_hm)) for s in strategies)
     last_exit = max(_at(today, s.p.exit_hm, 10) for s in strategies)
     last_quotes = {}
     outage_start: Optional[datetime] = None
