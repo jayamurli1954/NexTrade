@@ -153,7 +153,8 @@ class OptionsPaperService:
 
     def _run(self) -> None:
         from trading_app.options_paper.quotes import AngelQuoteSource
-        from trading_app.options_paper.runner import build_model_pricer, build_strategies, run_strategies
+        from trading_app.options_paper.runner import (attach_daily_log, build_model_pricer, build_strategies,
+                                                      run_strategies)
 
         try:
             cfg = self.load_config()
@@ -161,6 +162,7 @@ class OptionsPaperService:
             poll = float(cfg.get("poll_seconds", 5.0))
             smart_api, chain = (self._connect or self._default_connect)()
             today = date.today()
+            attach_daily_log(today, self.log_dir)
             strategies = build_strategies(specs, chain, today, build_model_pricer(), log_dir=self.log_dir)
             with self._mx:
                 self._strategies = strategies

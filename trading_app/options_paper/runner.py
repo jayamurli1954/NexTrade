@@ -22,8 +22,9 @@ import sys
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
+from typing import Optional
 
-ROOT = Path(__file__).resolve().parents[2]
+ROOT =Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
@@ -38,6 +39,51 @@ from trading_app.options_paper.straddle import TimedStraddlePaper
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 log = logging.getLogger("options_paper")
+
+OUTAGE_MIN_SECONDS = 15.0  # quote gaps shorter than this are normal poll jitter, not recorded
+_LANE_LOGGERS = ("options_paper", "AngelRestLimiter")
+
+
+def attach_daily_log(today: date, log_dir: Optional[Path] = None) -> Path:
+    """Send lane + Angel limiter messages to logs/options_paper/lane_YYYY-MM-DD.log (one handler per day).
+
+    The dashboard's own stdout log is opened once at launch and is not per-day, so without this the lane's
+    warnings (quote failures, cooldowns) are lost when the dashboard runs across several days.
+    """
+    from trading_app.options_paper.ledger import DEFAULT_DIR
+
+    path = Path(log_dir or DEFAULT_DIR) / f"lane_{today.isoformat()}.log"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    for name in _LANE_LOGGERS:
+        lg = logging.getLogger(name)
+        if lg.level == logging.NOTSET or lg.level > logging.INFO:
+            lg.setLevel(logging.INFO)
+        for h in list(lg.handlers):
+            if getattr(h, "_options_lane_daily", False):
+                if Path(h.baseFilename) == path.resolve():
+                    break
+                lg.removeHandler(h)
+                h.close()
+        else:
+            h = logging.FileHandler(path, encoding="utf-8")
+            h.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(name)s %(message)s"))
+            h._options_lane_daily = True
+            lg.addHandler(h)
+    return path
+
+
+def _record_outage(affected, start: datetime, end: datetime, reason: str, ongoing: bool = False) -> None:
+    """Write a ``quote_outage`` event to every strategy that was still active when quotes stopped."""
+    secs = (end - start).total_seconds()
+    if secs < OUTAGE_MIN_SECONDS:
+        return
+    log.warning("Quote outage %s -> %s (%.0fs): %s", start.strftime("%H:%M:%S"), end.strftime("%H:%M:%S"),
+                secs, reason)
+    for s, phase in affected:
+        s.ledger.event("quote_outage", start=start.isoformat(timespec="seconds"),
+                       end=end.isoformat(timespec="seconds"), seconds=round(secs), phase_at_start=phase,
+                       position_open=(phase == "OPEN"), reason=reason[:200],
+                       ongoing_at_exit=ongoing)
 
 
 def _hm(s: str):
@@ -166,6 +212,16 @@ def run_strategies(strategies, quotes_src, today: date, poll: float, clock=datet
     first_entry = min(_at(today, s.p.entry_hm) for s in strategies)
     last_exit = max(_at(today, s.p.exit_hm, 10) for s in strategies)
     last_quotes = {}
+    outage_start: Optional[datetime] = None
+    outage_reason = ""
+    outage_affected = []
+
+    def _outage_begins(now_, reason_):
+        nonlocal outage_start, outage_reason, outage_affected
+        if outage_start is None:
+            outage_start, outage_reason = now_, reason_
+            outage_affected = [(s, s.s.phase) for s in strategies if not s.done]
+
     try:
         while not all(s.done for s in strategies):
             if should_stop is not None and should_stop():
@@ -191,8 +247,15 @@ def run_strategies(strategies, quotes_src, today: date, poll: float, clock=datet
                 quotes = quotes_src.fetch(nse, nfo)
             except Exception as exc:  # rate limit / network: keep going
                 log.warning("Quote fetch failed: %s", exc)
+                _outage_begins(now, f"quote fetch failed: {exc}")
                 sleep(poll)
                 continue
+            wanted_index = [t for t in nse if t in INDEX_TOKENS.values()]
+            if wanted_index and not any(t in quotes for t in wanted_index):
+                _outage_begins(now, "no index quotes returned")
+            elif outage_start is not None:
+                _record_outage(outage_affected, outage_start, now, outage_reason)
+                outage_start = None
             index_quotes = [q for t, q in quotes.items() if t in INDEX_TOKENS.values() and q.feed_time]
             if index_quotes and all(q.feed_time.date() != today for q in index_quotes):
                 log.warning("Exchange feed time %s is not today — market closed/holiday; not trading.",
@@ -214,6 +277,8 @@ def run_strategies(strategies, quotes_src, today: date, poll: float, clock=datet
     except KeyboardInterrupt:
         log.warning("Ctrl+C — squaring off open paper legs.")
         _square_off_all(strategies, quotes_src, last_quotes, clock, "manual_stop")
+    if outage_start is not None:
+        _record_outage(outage_affected, outage_start, clock(), outage_reason, ongoing=True)
     if on_cycle is not None:
         on_cycle(last_quotes)
     for s in strategies:
@@ -270,6 +335,7 @@ def main(argv=None) -> int:
         strategies = build_strategies(specs, chain, today, build_model_pricer())
         if not strategies:
             return 1
+        attach_daily_log(today)
         log.info("PAPER ONLY — no orders. %d strategies, poll %.0fs.", len(strategies), poll)
         run_strategies(strategies, AngelQuoteSource(cm.smart_api), today, poll, on_cycle=lambda q: lock.heartbeat())
         log.info("Summary: %s", strategies[0].ledger.summary_path)

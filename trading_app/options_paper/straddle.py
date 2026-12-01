@@ -309,6 +309,8 @@ class TimedStraddlePaper:
             "fill_vs_model_points": round(credit - model_credit, 2) if model_credit is not None else "",
             "legs": ";".join(f"{lg.symbol}:{lg.entry}->{lg.exit}({lg.exit_reason})" for lg in self.s.legs),
         }
+        n_out, out_s, out_open = self.ledger.outage_totals()
+        row.update(quote_outages=n_out, quote_outage_s=out_s, outage_while_open=out_open)
         self.ledger.event("day_done", **row)
         self.ledger.write_summary(row)
         self._persist()
