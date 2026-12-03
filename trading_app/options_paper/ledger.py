@@ -12,7 +12,8 @@ DEFAULT_DIR = Path(__file__).resolve().parents[2] / "logs" / "options_paper"
 
 SUMMARY_FIELDS = ["date", "strategy", "symbol", "expiry", "atm", "entry_credit", "exit_reason",
                   "gross_points", "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points", "legs",
-                  "quote_outages", "quote_outage_s", "outage_while_open"]
+                  "quote_outages", "quote_outage_s", "outage_while_open",
+                  "mtm_peak", "mtm_peak_time", "mtm_low", "mtm_low_time"]
 
 
 class PaperLedger:

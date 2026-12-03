@@ -133,6 +133,7 @@ class PremiumStranglePaper(TimedStraddlePaper):
 
         if self.s.phase != "OPEN":
             return
+        self._track_mtm(quotes, now)
         if m >= exit_m:
             self._close_all(quotes, spot, vix, now, "time")
             return

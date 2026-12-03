@@ -163,9 +163,12 @@ function renderLive(list) {
 function renderSummary(rows) {
   const t = document.getElementById('summary');
   if (!rows.length) { t.innerHTML = '<tr><td class="muted">No completed paper days yet.</td></tr>'; return; }
-  t.innerHTML = '<tr><th>Date</th><th>Strategy</th><th>Credit</th><th>Exit</th><th>Charges</th><th>Net P&amp;L</th><th>Fill − model</th></tr>' +
+  t.innerHTML = '<tr><th>Date</th><th>Strategy</th><th>Credit</th><th>Exit</th><th>Charges</th><th>Net P&amp;L</th><th>Peak MTM</th><th>Low MTM</th><th>Fill − model</th></tr>' +
     rows.map(r => `<tr><td>${r.date}</td><td>${r.strategy}</td><td>${r.entry_credit}</td><td>${r.exit_reason}</td>
-      <td>${r.charges}</td><td class="${cls(r.net_pnl)}">₹${r.net_pnl}</td><td>${r.fill_vs_model_points || '—'}</td></tr>`).join('');
+      <td>${r.charges}</td><td class="${cls(r.net_pnl)}">₹${r.net_pnl}</td>
+      <td title="${(r.mtm_peak_time || '').slice(11)}">${r.mtm_peak !== undefined && r.mtm_peak !== '' ? '₹' + r.mtm_peak : '—'}</td>
+      <td title="${(r.mtm_low_time || '').slice(11)}">${r.mtm_low !== undefined && r.mtm_low !== '' ? '₹' + r.mtm_low : '—'}</td>
+      <td>${r.fill_vs_model_points || '—'}</td></tr>`).join('');
 }
 
 function renderEvents(ev) {
@@ -187,11 +190,12 @@ function renderReport(r) {
     return;
   }
   document.getElementById('repPeriod').textContent = `${r.first_day} → ${r.last_day}`;
-  stats.innerHTML = '<tr><th>Strategy</th><th>Days</th><th>Net P&amp;L</th><th>Avg/day</th><th>Win %</th><th>Best</th><th>Worst</th><th>Max DD</th><th>Charges</th><th>Fill − model</th></tr>' +
+  stats.innerHTML = '<tr><th>Strategy</th><th>Days</th><th>Net P&amp;L</th><th>Avg/day</th><th>Win %</th><th>Best day</th><th>Worst day</th><th>Max DD</th><th>Charges</th><th title="Average of (peak MTM − final P&amp;L) on days where the peak was recorded">Avg given back</th><th>Fill − model</th></tr>' +
     r.stats.map(s => `<tr style="${s.strategy === 'ALL STRATEGIES' ? 'font-weight:700' : ''}"><td>${s.strategy}</td><td>${s.days}</td>
       <td class="${cls(s.net_pnl)}">${rupee(s.net_pnl)}</td><td class="${cls(s.avg_per_day)}">${rupee(s.avg_per_day)}</td>
       <td>${s.win_rate_pct}%</td><td class="up">${rupee(s.best_day)}</td><td class="down">${rupee(s.worst_day)}</td>
-      <td class="down">${rupee(s.max_drawdown)}</td><td>${rupee(s.charges)}</td><td>${s.avg_fill_vs_model_pts ?? '—'}</td></tr>`).join('');
+      <td class="down">${rupee(s.max_drawdown)}</td><td>${rupee(s.charges)}</td>
+      <td title="${s.days_with_peak || 0} day(s) with a recorded peak">${rupee(s.avg_giveback)}</td><td>${s.avg_fill_vs_model_pts ?? '—'}</td></tr>`).join('');
   // cumulative chart
   const series = Object.entries(r.cumulative_by_strategy);
   const all = series.flatMap(([, pts]) => pts.map(p => p.cum)).concat([0]);

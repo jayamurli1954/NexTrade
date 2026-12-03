@@ -28,7 +28,7 @@ def load_summary(log_dir: Path = DEFAULT_DIR) -> pd.DataFrame:
         return df
     df["date"] = pd.to_datetime(df["date"]).dt.date
     for c in ("entry_credit", "gross_points", "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points",
-              "quote_outages", "quote_outage_s"):
+              "quote_outages", "quote_outage_s", "mtm_peak", "mtm_low"):
         if c in df.columns:
             df[c] = pd.to_numeric(df[c], errors="coerce")
     # A restarted day may append a second row for the same strategy/day: keep the last one.
@@ -47,6 +47,12 @@ def strategy_stats(df: pd.DataFrame) -> List[Dict[str, Any]]:
         if g.empty:
             continue
         daily = g.groupby("date")["net_pnl"].sum()
+        # How much of each trade's best MTM was not kept (only rows that recorded a peak).
+        if "mtm_peak" in g.columns:
+            has_peak = g[g["mtm_peak"].notna()]
+            giveback = has_peak["mtm_peak"] - has_peak["net_pnl"]
+        else:
+            giveback = pd.Series(dtype=float)
         wins = daily[daily > 0]
         losses = daily[daily <= 0]
         rows.append({
@@ -65,6 +71,8 @@ def strategy_stats(df: pd.DataFrame) -> List[Dict[str, Any]]:
                                       if g["fill_vs_model_points"].notna().any() else None),
             "days_with_outage": (int((g["quote_outages"].fillna(0) > 0).sum())
                                  if "quote_outages" in g.columns else 0),
+            "days_with_peak": int(giveback.size),
+            "avg_giveback": round(float(giveback.mean()), 2) if giveback.size else None,
         })
     return rows
 
@@ -131,7 +139,8 @@ def write_excel(log_dir: Path = DEFAULT_DIR, out_dir: Path = REPORT_DIR, asof: O
     dt = daily_table(df).reset_index()
     trade_cols = ["date", "strategy", "symbol", "expiry", "atm", "entry_credit", "exit_reason", "gross_points",
                   "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points",
-                  "quote_outages", "quote_outage_s", "outage_while_open", "legs"]
+                  "quote_outages", "quote_outage_s", "outage_while_open",
+                  "mtm_peak", "mtm_peak_time", "mtm_low", "mtm_low_time", "legs"]
     trades = df[[c for c in trade_cols if c in df.columns]].copy()
     outages = load_outages(log_dir)
     legs_rows = []
