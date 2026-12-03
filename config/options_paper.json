@@ -76,7 +76,7 @@
     {
       "name": "premium_strangle_nifty",
       "type": "premium_strangle",
-      "enabled": false,
+      "enabled": true,
       "symbol": "NIFTY",
       "entry": "09:20",
       "exit": "15:15",
