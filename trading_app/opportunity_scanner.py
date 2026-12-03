@@ -3,8 +3,14 @@ Background watchlist scanner for Phase 7 Opportunities.
 
 Historical candle fetch policy (desktop-parity / rate-limit safe):
   - Prefer local daily OHLC under research/data/feature_store/ohlc_cache/*.csv
-    (same speed class as the old PyQt AnalyzerTab — no Angel candle storm).
-  - Fall back to Angel ONE_DAY REST only on cache miss.
+    (same speed class as the old PyQt AnalyzerTab — no Angel candle storm),
+    but only while its last candle is recent (see _MAX_STALE_BUSINESS_DAYS).
+    That cache is filled by research backfills, not daily, so it goes stale;
+    scoring stale candles repeats the same signals every day.
+  - Otherwise use today's Angel ONE_DAY fetch, kept in storage/scanner_ohlc_cache/
+    (separate from the research cache: research prices are split/dividend
+    adjusted, Angel's are not, so the two must not be mixed in one file).
+  - Fall back to Angel ONE_DAY REST on a miss, and save it for the rest of the day.
   - Live Angel LTP is still used only for BUY/SELL candidates (EnhancedAnalyzer).
   - Once per IST day on first launch; again on Rescan Watchlist.
   - Between scans, /api/opportunities serves cached signals + live LTP only.
@@ -28,6 +34,12 @@ logger = logging.getLogger("OpportunityScanner")
 _root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 _SCAN_STATE_PATH = os.path.join(_root, "storage", "opportunity_scan_state.json")
 _OHLC_CACHE_DIR = os.path.join(_root, "research", "data", "feature_store", "ohlc_cache")
+_SCANNER_OHLC_DIR = os.path.join(_root, "storage", "scanner_ohlc_cache")
+# A research-cache file is usable only if its last candle is at most this many
+# business days before today (2 = yesterday's candle, plus one market holiday).
+_MAX_STALE_BUSINESS_DAYS = 2
+# Daily bars the analyzer scores on (matches the old local-cache path).
+_DAILY_BARS = 50
 _PAPER_TRADES_PATH = os.path.join(_root, "paper_trades.json")
 _ANALYZER_CONFIG_PATH = os.path.join(_root, "analyzer_config.json")
 
@@ -155,15 +167,50 @@ def apply_concentration_guard(
     return kept
 
 
+def _today_ist_date():
+    return datetime.now(timezone(timedelta(hours=5, minutes=30))).date()
+
+
+def _is_recent_candle(last_date, today=None) -> bool:
+    """True if a daily candle dated last_date is recent enough to score on today."""
+    import numpy as np
+
+    today = today or _today_ist_date()
+    try:
+        gap = int(np.busday_count(last_date, today))
+    except Exception:
+        return False
+    return gap <= _MAX_STALE_BUSINESS_DAYS
+
+
+def _read_daily_csv(path: str, period_days: int):
+    """Read a daily OHLCV CSV; returns (bars_df, last_date) or (None, None)."""
+    import pandas as pd
+
+    df = pd.read_csv(path)
+    if df is None or df.empty:
+        return None, None
+    df = df.rename(columns={c: str(c).strip().lower() for c in df.columns})
+    need = {"open", "high", "low", "close", "volume"}
+    if "date" not in df.columns or not need.issubset(set(df.columns)):
+        return None, None
+    df["date"] = pd.to_datetime(df["date"], errors="coerce")
+    for col in need:
+        df[col] = pd.to_numeric(df[col], errors="coerce")
+    df = df.dropna(subset=["date", "open", "high", "low", "close"]).sort_values("date")
+    if len(df) < 30:
+        return None, None
+    take = max(int(period_days) or _DAILY_BARS, _DAILY_BARS)
+    out = df.tail(take).reset_index(drop=True)
+    return out[["open", "high", "low", "close", "volume"]], out["date"].iloc[-1].date()
+
+
 def _load_local_daily_ohlc(symbol: str, period_days: int = 50):
     """
-    Load daily OHLCV from feature-store disk cache (desktop-speed path).
-    Returns a DataFrame with open/high/low/close/volume, or None on miss.
+    Load daily OHLCV from the research feature-store cache (desktop-speed path).
+    Returns a DataFrame with open/high/low/close/volume, or None on a miss —
+    including when the file's last candle is too old to score on today.
     """
-    try:
-        import pandas as pd
-    except Exception:
-        return None
     sym = str(symbol or "").strip().upper()
     if not sym:
         return None
@@ -171,31 +218,61 @@ def _load_local_daily_ohlc(symbol: str, period_days: int = 50):
     if not os.path.isfile(path):
         return None
     try:
-        df = pd.read_csv(path)
-        if df is None or df.empty:
-            return None
-        rename = {}
-        for col in df.columns:
-            key = str(col).strip().lower()
-            if key in ("open", "high", "low", "close", "volume"):
-                rename[col] = key
-        if rename:
-            df = df.rename(columns=rename)
-        need = {"open", "high", "low", "close", "volume"}
-        if not need.issubset(set(df.columns)):
-            return None
-        for col in need:
-            df[col] = pd.to_numeric(df[col], errors="coerce")
-        df = df.dropna(subset=["open", "high", "low", "close"])
-        # period_days is calendar-ish on Angel; local rows are trading days — keep enough bars
-        take = max(int(period_days) or 50, 50)
-        if len(df) < 30:
-            return None
-        out = df.tail(take).reset_index(drop=True)
-        return out[["open", "high", "low", "close", "volume"]]
+        bars, last_date = _read_daily_csv(path, period_days)
     except Exception as exc:
         logger.debug("local OHLC miss for %s: %s", sym, exc)
         return None
+    if bars is None:
+        return None
+    if not _is_recent_candle(last_date):
+        logger.debug("local OHLC for %s is stale (last candle %s)", sym, last_date)
+        return None
+    return bars
+
+
+def _load_scanner_daily_ohlc(symbol: str, period_days: int = 50):
+    """Today's Angel ONE_DAY candles saved by an earlier scan this IST day, or None."""
+    sym = str(symbol or "").strip().upper()
+    path = os.path.join(_SCANNER_OHLC_DIR, f"{sym}.csv")
+    if not sym or not os.path.isfile(path):
+        return None
+    try:
+        saved_on = datetime.fromtimestamp(
+            os.path.getmtime(path), timezone(timedelta(hours=5, minutes=30))
+        ).date()
+        if saved_on != _today_ist_date():
+            return None
+        bars, _ = _read_daily_csv(path, period_days)
+        return bars
+    except Exception as exc:
+        logger.debug("scanner OHLC miss for %s: %s", sym, exc)
+        return None
+
+
+def _save_scanner_daily_ohlc(symbol: str, df) -> None:
+    """Keep an Angel ONE_DAY fetch on disk so restarts/rescans today skip the REST call."""
+    try:
+        import pandas as pd
+
+        if df is None or df.empty or "timestamp" not in df.columns:
+            return
+        out = df[["timestamp", "open", "high", "low", "close", "volume"]].copy()
+        out["date"] = pd.to_datetime(out.pop("timestamp")).dt.strftime("%Y-%m-%d")
+        out = out[["date", "open", "high", "low", "close", "volume"]]
+        os.makedirs(_SCANNER_OHLC_DIR, exist_ok=True)
+        path = os.path.join(_SCANNER_OHLC_DIR, f"{str(symbol).upper()}.csv")
+        tmp = path + ".tmp"
+        out.to_csv(tmp, index=False)
+        os.replace(tmp, path)
+    except Exception as exc:
+        logger.debug("scanner OHLC save failed for %s: %s", symbol, exc)
+
+
+def _has_fresh_daily_ohlc(symbol: str) -> bool:
+    return (
+        _load_local_daily_ohlc(symbol) is not None
+        or _load_scanner_daily_ohlc(symbol) is not None
+    )
 
 
 class _AngelHistDataProvider:
@@ -234,17 +311,25 @@ class _AngelHistDataProvider:
         """
         interval = str(kwargs.get("interval") or "ONE_DAY").upper()
         if interval in ("ONE_DAY", "DAY", "1D", "D"):
-            local = _load_local_daily_ohlc(symbol, period_days=max(int(period_days), 40))
+            bars = max(int(period_days), 40)
+            local = _load_local_daily_ohlc(symbol, period_days=bars)
+            if local is None:
+                local = _load_scanner_daily_ohlc(symbol, period_days=bars)
             if local is not None and not local.empty:
                 self.local_hist_hits += 1
                 return local
             self.angel_hist_hits += 1
-            return self._conn.get_historical(
+            # Angel counts calendar days; ask for enough to cover _DAILY_BARS trading days.
+            df = self._conn.get_historical(
                 symbol=symbol,
                 exchange=exchange,
                 interval="ONE_DAY",
-                period_days=max(int(period_days), 40),
+                period_days=max(int(bars * 1.6), 80),
             )
+            if df is not None and not df.empty:
+                _save_scanner_daily_ohlc(symbol, df)
+                df = df.tail(max(bars, _DAILY_BARS)).reset_index(drop=True)
+            return df
         # Intraday (candidates only) — narrow lookback, rate-limit-safe path
         try:
             from trading_app.angel_rest_limiter import rest_in_cooldown
@@ -423,9 +508,14 @@ def run_scan_once(max_symbols: Optional[int] = None, *, scan_mode: str = "daily_
     if max_symbols:
         symbols = symbols[: int(max_symbols)]
 
-    local_ready = sum(
-        1 for s in symbols if os.path.isfile(os.path.join(_OHLC_CACHE_DIR, f"{str(s).upper()}.csv"))
-    )
+    # Count only symbols whose daily candles are recent — a stale cache file is a miss.
+    local_ready = sum(1 for s in symbols if _has_fresh_daily_ohlc(s))
+    if symbols and local_ready < len(symbols):
+        logger.info(
+            "Opportunity scan: %d/%d symbols have recent local candles; "
+            "the rest fetch Angel ONE_DAY (saved for today)",
+            local_ready, len(symbols),
+        )
     use_local_primary = local_ready >= max(1, int(0.8 * len(symbols))) if symbols else False
 
     # Only wait on Angel REST when we expect candle REST traffic (cache miss path).
