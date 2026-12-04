@@ -1721,6 +1721,7 @@ def fill_paper_trade_plan(plan: TradePlan) -> Dict[str, Any]:
             f"for {plan.symbol}. Position is OPEN in Paper Simulator."
         ),
         "position": new_position,
+        "trade_id": trade_id,
         "fill_integrity": integrity,
         "fill_price_source": fill_source,
         "age_sec": age_sec,
@@ -1852,7 +1853,9 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
             self._set_json_headers(200)
             self.wfile.write(json.dumps({
                 "success": True,
-                "orders": paper_scheduler.list_orders(include_done=True),
+                "orders": paper_scheduler.attach_outcomes(
+                    paper_scheduler.list_orders(include_done=True), list(EXECUTED_TRADES_LOG)
+                ),
                 "preset_slots": list(paper_scheduler.PRESET_START_SLOTS),
                 "arming_note": "Arm from 09:00 IST; fills at selected start with Angel WS LTP.",
             }).encode("utf-8"))
@@ -2431,7 +2434,9 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
             self._set_json_headers(200)
             self.wfile.write(json.dumps({
                 "success": True,
-                "orders": paper_scheduler.list_orders(include_done=True),
+                "orders": paper_scheduler.attach_outcomes(
+                    paper_scheduler.list_orders(include_done=True), list(EXECUTED_TRADES_LOG)
+                ),
                 "preset_slots": list(paper_scheduler.PRESET_START_SLOTS),
             }).encode("utf-8"))
             return
@@ -5356,6 +5361,22 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             }
         }
 
+        function scheduledOutcomeHtml(o) {
+            const out = o.outcome;
+            if (o.status !== 'FILLED' || !out) return '';
+            if (out.state === 'OPEN') {
+                return '<div class="sub-text" style="color:var(--accent-amber);">Position open</div>';
+            }
+            const pnl = Number(out.net_pnl);
+            const hasPnl = out.net_pnl !== null && out.net_pnl !== undefined && !isNaN(pnl);
+            const pnlColor = hasPnl && pnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)';
+            const pnlText = hasPnl ? `${pnl >= 0 ? '+' : '−'}₹${Math.abs(pnl).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '';
+            const at = String(out.closed_at || '').slice(11);
+            const px = out.exit_price ? ` @ ₹${Number(out.exit_price).toLocaleString('en-IN', {minimumFractionDigits: 2})}` : '';
+            return `<div class="sub-text">Closed ${at}${px} · ${out.exit_label || 'Closed'}`
+                + (pnlText ? ` · <strong style="color:${pnlColor};">${pnlText}</strong> net` : '') + '</div>';
+        }
+
         async function refreshScheduledOrders() {
             try {
                 const res = await fetch('/api/scheduled_paper_trades');
@@ -5377,7 +5398,8 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                         · ${o.symbol} ${o.direction} × ${o.quantity}
                         · start <strong>${o.start_hhmm}</strong> IST
                         ${st === 'ARMED' ? ` <button class="btn btn-amber btn-sm" onclick="cancelScheduled('${o.schedule_id}')">Cancel</button>` : ''}
-                        ${st === 'FILLED' && o.executed_at_ist ? `<div class="sub-text" style="color:var(--accent-green);">Filled ${o.executed_at_ist} IST</div>` : ''}
+                        ${st === 'FILLED' && o.executed_at_ist ? `<div class="sub-text" style="color:var(--accent-green);">Filled ${o.executed_at_ist} IST${o.fill_price ? ` @ ₹${Number(o.fill_price).toLocaleString('en-IN', {minimumFractionDigits: 2})}` : ''}${o.fill_quantity ? ` × ${o.fill_quantity}` : ''}</div>` : ''}
+                        ${scheduledOutcomeHtml(o)}
                         ${showErr ? `<div class="sub-text" style="color:var(--accent-red);">${o.last_error}</div>` : ''}
                     </div>`;
                 });

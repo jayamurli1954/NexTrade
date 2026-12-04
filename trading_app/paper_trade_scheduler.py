@@ -281,7 +281,14 @@ def due_armed_orders(now: datetime) -> List[Dict[str, Any]]:
     return due
 
 
-def mark_order(schedule_id: str, status: str, *, error: Optional[str] = None, executed_at: Optional[str] = None) -> None:
+def mark_order(
+    schedule_id: str,
+    status: str,
+    *,
+    error: Optional[str] = None,
+    executed_at: Optional[str] = None,
+    fill: Optional[Dict[str, Any]] = None,
+) -> None:
     with _lock:
         for o in _orders:
             if o.get("schedule_id") == schedule_id:
@@ -293,7 +300,46 @@ def mark_order(schedule_id: str, status: str, *, error: Optional[str] = None, ex
                     o["last_error"] = error
                 if executed_at is not None:
                     o["executed_at_ist"] = executed_at
+                if fill:
+                    # Link to the paper trade so the list can show how it ended.
+                    for key in ("trade_id", "position_id", "fill_price", "fill_quantity"):
+                        if fill.get(key) is not None:
+                            o[key] = fill[key]
                 break
+
+
+_EXIT_REASON_LABELS = {
+    "AUTO_STOP_LOSS_HIT": "Stop-loss hit",
+    "AUTO_TARGET_HIT": "Target hit",
+    "AUTO_TRAILING_STOP_HIT": "Trailing stop hit",
+    "INTRADAY_SQUARE_OFF": "15:15 square-off",
+    "USER_CLOSE": "Closed manually",
+}
+
+
+def attach_outcomes(orders: List[Dict[str, Any]], trades: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Add each FILLED order's current result (open, or exit price/time/reason/P&L) from the trade log."""
+    by_id = {str(t.get("trade_id")): t for t in trades if t.get("trade_id")}
+    for o in orders:
+        if o.get("status") != "FILLED" or not o.get("trade_id"):
+            continue
+        t = by_id.get(str(o["trade_id"]))
+        if t is None:
+            continue
+        if str(t.get("status") or "").upper() != "CLOSED":
+            o["outcome"] = {"state": "OPEN"}
+            continue
+        reason = str(t.get("exit_reason") or "")
+        pnl = t.get("net_pnl") if t.get("net_pnl") is not None else t.get("pnl")
+        o["outcome"] = {
+            "state": "CLOSED",
+            "exit_price": t.get("exit_price"),
+            "closed_at": t.get("timestamp"),
+            "exit_reason": reason,
+            "exit_label": _EXIT_REASON_LABELS.get(reason, reason.replace("_", " ").title() or "Closed"),
+            "net_pnl": None if pnl is None else round(float(pnl), 2),
+        }
+    return orders
 
 
 def start_scheduler_worker(
@@ -322,10 +368,17 @@ def start_scheduler_worker(
                             plan = plan_from_snapshot(order.get("plan") or {})
                             result = fill_fn(plan)
                             if result.get("success"):
+                                pos = result.get("position") or {}
                                 mark_order(
                                     sid,
                                     "FILLED",
                                     executed_at=now.strftime("%Y-%m-%d %H:%M:%S"),
+                                    fill={
+                                        "trade_id": result.get("trade_id"),
+                                        "position_id": pos.get("position_id"),
+                                        "fill_price": pos.get("entry_price_raw"),
+                                        "fill_quantity": pos.get("quantity"),
+                                    },
                                 )
                                 logger.info("Scheduled paper order %s FILLED", sid)
                             else:

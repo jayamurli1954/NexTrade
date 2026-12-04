@@ -55,6 +55,40 @@ class TestPaperTradeScheduler(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertTrue(res.get("already_due"))
 
+    def _filled_order(self, trade_id="tr_abc123"):
+        now = datetime(2026, 7, 29, 9, 5, tzinfo=IST)
+        sid = sched.arm_order(_plan(), "09:30", now=now)["order"]["schedule_id"]
+        sched.mark_order(sid, "FILLED", executed_at="2026-07-29 09:30:05",
+                         fill={"trade_id": trade_id, "position_id": "pos_1",
+                               "fill_price": 391.2, "fill_quantity": 255})
+        return sid
+
+    def test_fill_links_order_to_trade(self):
+        self._filled_order()
+        o = sched.list_orders()[0]
+        self.assertEqual((o["trade_id"], o["fill_price"], o["fill_quantity"]), ("tr_abc123", 391.2, 255))
+
+    def test_outcome_open_then_closed(self):
+        self._filled_order()
+        trades = [{"trade_id": "tr_abc123", "status": "OPEN", "symbol": "BEL"}]
+        self.assertEqual(sched.attach_outcomes(sched.list_orders(), trades)[0]["outcome"], {"state": "OPEN"})
+
+        trades = [{"trade_id": "tr_abc123", "status": "CLOSED", "exit_price": 389.6,
+                   "exit_reason": "AUTO_STOP_LOSS_HIT", "timestamp": "2026-07-29 09:31:10",
+                   "pnl": -408.0, "net_pnl": -491.27}]
+        out = sched.attach_outcomes(sched.list_orders(), trades)[0]["outcome"]
+        self.assertEqual(out["state"], "CLOSED")
+        self.assertEqual(out["exit_label"], "Stop-loss hit")
+        self.assertEqual(out["net_pnl"], -491.27)          # net preferred over gross
+        self.assertEqual(out["closed_at"], "2026-07-29 09:31:10")
+
+    def test_outcome_skipped_without_link_or_match(self):
+        now = datetime(2026, 7, 29, 9, 5, tzinfo=IST)
+        sched.arm_order(_plan(), "09:30", now=now)                 # ARMED, no trade
+        self._filled_order(trade_id="tr_missing")                  # FILLED, trade not in log
+        rows = sched.attach_outcomes(sched.list_orders(), [{"trade_id": "other", "status": "CLOSED"}])
+        self.assertTrue(all("outcome" not in o for o in rows))
+
     def test_due_orders(self):
         now = datetime(2026, 7, 29, 9, 5, tzinfo=IST)
         sched.arm_order(_plan(), "09:30", now=now)
