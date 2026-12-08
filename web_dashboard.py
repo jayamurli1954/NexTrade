@@ -4682,7 +4682,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                 ? `<p style="margin:6px 0;"><a href="#" onclick="_extShowAll=!_extShowAll;fetchExternalScan();return false;">${_extShowAll ? 'Show top ' + EXT_ROWS : 'Show all ' + ranked.length + ' breakouts'}</a></p>` : '';
             const rows = shown.map(b => {
                 const h = b.hit || {}, p = b.plan, r = b.replay || {}, hi = b.history || {};
-                const trade = p ? `<button class="btn btn-green" style="padding:3px 8px;font-size:12px;" onclick="populateTicket('${extEsc(b.symbol)}', ${p.entry}, ${p.stop}, ${p.target}, 'BUY', 'INTRADAY', 'Opening Range Breakout (ORB)', ${p.qty})">🎟️ Trade</button>` : '';
+                const trade = p ? `<button class="btn btn-green" style="padding:3px 8px;font-size:12px;" onclick="populateTicket('${extEsc(b.symbol)}', ${p.entry}, ${p.stop}, ${p.target}, 'BUY', 'INTRADAY', 'Opening Range Breakout (ORB)', ${p.qty}, 'structural')">🎟️ Trade</button>` : '';
                 const replay = b.replay
                     ? `${extNum(r.p_target,0)}% / ${extNum(r.p_stop,0)}% · ${extNum(r.avg_R_net,2)}R`
                     : (b.replay_error ? `<span title="${extEsc(b.replay_error)}" style="color:#f87171;">error</span>` : '<span style="color:#94a3b8;">—</span>');
@@ -5340,7 +5340,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             }
         }
 
-        function populateTicket(symbol, entry, sl, tp, direction, style, strategy, qty) {
+        function populateTicket(symbol, entry, sl, tp, direction, style, strategy, qty, levelMode) {
             const dir = String(direction || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
             const num = (v) => {
                 const n = parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
@@ -5350,11 +5350,14 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             const slN = num(sl);
             const tpN = num(tp);
             // Preserve SL/TP geometry vs entry when live LTP refresh shifts entry slightly
+            // levelMode 'structural' (breakout card): the stop is a chart level (opening-range
+            // midpoint) and stays put; the target is re-set to 1R from the live entry.
             window._tkPreserveLevels = {
                 direction: dir,
                 entry: entryN,
                 sl: slN,
                 tp: tpN,
+                mode: levelMode === 'structural' ? 'structural' : 'scale',
             };
 
             document.getElementById('tk-symbol').value = symbol;
@@ -5401,6 +5404,51 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             btn.click();
         }
 
+        function nseTick(price) {
+            if (price < 250) return 0.01;
+            if (price < 1000) return 0.05;
+            if (price < 5000) return 0.10;
+            if (price < 10000) return 0.50;
+            if (price < 20000) return 1.00;
+            return 5.00;
+        }
+        // Long breakout re-priced at the live LTP: stop stays on its chart level, target = 1R.
+        function structuralLevels(ltp, sl, planEntry, planTarget) {
+            const out = { sl: sl, tp: NaN, warnings: [], blocked: false };
+            const planRisk = planEntry - sl;
+            if (!(ltp > sl)) {
+                out.blocked = true;
+                out.warnings.push(`Price ${ltp.toFixed(2)} is at or below the stop ${sl.toFixed(2)}: this breakout has failed. Don't take it.`);
+                return out;
+            }
+            const risk = ltp - sl;
+            const t = nseTick(ltp);
+            out.tp = Math.ceil((ltp + risk) / t - 1e-9) * t;
+            if (Number.isFinite(planTarget) && ltp >= planTarget) {
+                out.warnings.push(`Price is already past the planned target ${planTarget.toFixed(2)}: the breakout move has probably played out.`);
+            }
+            if (planRisk > 0 && risk > 1.5 * planRisk) {
+                out.warnings.push(`Price has run ${((ltp - planEntry) / planRisk).toFixed(1)}R above the planned entry ${planEntry.toFixed(2)}; risk is now ${(risk / planRisk).toFixed(1)}x the plan, so the replay numbers no longer apply.`);
+            } else if (planRisk > 0 && ltp < planEntry - 0.5 * planRisk) {
+                out.warnings.push(`Price has fallen back ${((planEntry - ltp) / planRisk).toFixed(1)}R below the planned entry ${planEntry.toFixed(2)}, toward the stop.`);
+            }
+            return out;
+        }
+        function setTicketNote(text, isWarning) {
+            let note = document.getElementById('tk-level-note');
+            const entryEl = document.getElementById('tk-entry');
+            if (!note && entryEl) {
+                note = document.createElement('div');
+                note.id = 'tk-level-note';
+                note.className = 'sub-text';
+                note.style.margin = '4px 0 8px';
+                const row = entryEl.closest('.input-group') ? entryEl.closest('.input-group').parentElement : null;
+                if (row && row.parentElement) row.parentElement.insertBefore(note, row.nextSibling);
+            }
+            if (!note) return;
+            note.style.color = isWarning ? '#fbbf24' : '#94a3b8';
+            note.innerText = text || '';
+        }
         async function fetchTicketLiveLtp(preserveGeometry) {
             const sym = (document.getElementById('tk-symbol').value || 'RELIANCE').trim().toUpperCase();
             const badge = document.getElementById('tk-ltp-badge');
@@ -5415,7 +5463,15 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                     if (badge) badge.innerText = '(LTP ' + ltp.toFixed(2) + ' · ' + (data.source || 'ANGEL') + ')';
                     // Keep SELL/BUY SL-TP distances when refreshing LTP from Opportunities
                     const preserved = window._tkPreserveLevels;
-                    if (preserveGeometry && preserved && preserved.entry > 0) {
+                    setTicketNote('', false);
+                    if (preserveGeometry && preserved && preserved.entry > 0 && preserved.mode === 'structural'
+                            && Number.isFinite(preserved.sl)) {
+                        const lv = structuralLevels(ltp, preserved.sl, preserved.entry, preserved.tp);
+                        document.getElementById('tk-sl').value = preserved.sl.toFixed(2);
+                        if (Number.isFinite(lv.tp)) document.getElementById('tk-tp').value = lv.tp.toFixed(2);
+                        const base = `Breakout plan: stop kept at the opening-range midpoint ${preserved.sl.toFixed(2)}, target reset to 1R from the live price.`;
+                        setTicketNote(lv.warnings.length ? '⚠️ ' + lv.warnings.join(' ') : base, lv.warnings.length > 0);
+                    } else if (preserveGeometry && preserved && preserved.entry > 0) {
                         const scale = ltp / preserved.entry;
                         if (Number.isFinite(preserved.sl)) {
                             document.getElementById('tk-sl').value = (preserved.sl * scale).toFixed(2);
