@@ -854,7 +854,7 @@ def _evaluate_paper_auto_exits() -> Dict[str, Any]:
 
 
 def _paper_monitor_then_square_off(now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Worker tick: day/SL/TP exits first, then 15:15 MIS square-off."""
+    """Worker tick: day/SL/TP exits first, then the intraday MIS square-off."""
     auto = _evaluate_paper_auto_exits()
     so = _square_off_due_paper_positions(now)
     return {
@@ -897,7 +897,7 @@ def _mark_price_for_square_off(pos: Dict[str, Any], live_map: Optional[Dict[str,
 
 def _square_off_due_paper_positions(now: Optional[datetime] = None) -> Dict[str, Any]:
     """
-    Angel One MIS parity: force-close INTRADAY/SCALPING paper positions at/after 15:15 IST
+    Angel One MIS parity: force-close INTRADAY/SCALPING paper positions at/after paper_scheduler.INTRADAY_SQUARE_OFF IST
     (and any overnight leftovers that remained OPEN).
     """
     now = now or now_ist()
@@ -906,7 +906,7 @@ def _square_off_due_paper_positions(now: Optional[datetime] = None) -> Dict[str,
         if p.get("position_id") and paper_scheduler.position_needs_intraday_square_off(p, now)
     ]
     if not due:
-        return {"closed_count": 0, "closed": [], "errors": [], "reason": "AUTO_SQUARE_OFF_15:15"}
+        return {"closed_count": 0, "closed": [], "errors": [], "reason": paper_scheduler.SQUARE_OFF_REASON}
 
     symbols = [str(p.get("symbol") or "").upper() for p in due if p.get("symbol")]
     live_map: Dict[str, Dict[str, Any]] = {}
@@ -923,13 +923,14 @@ def _square_off_due_paper_positions(now: Optional[datetime] = None) -> Dict[str,
         ok, msg, closed_pos = _close_paper_position(
             pid,
             exit_ltp=exit_px,
-            reason="AUTO_SQUARE_OFF_15:15",
+            reason=paper_scheduler.SQUARE_OFF_REASON,
             autosave_log=False,
         )
         if ok:
             closed.append(closed_pos)
             logger.warning(
-                "AUTO SQUARE-OFF 15:15: closed %s (%s) @ ₹%.2f — %s",
+                "AUTO SQUARE-OFF %s: closed %s (%s) @ ₹%.2f — %s",
+                paper_scheduler.INTRADAY_SQUARE_OFF.strftime("%H:%M"),
                 pos.get("symbol"),
                 pid,
                 exit_px,
@@ -943,7 +944,7 @@ def _square_off_due_paper_positions(now: Optional[datetime] = None) -> Dict[str,
         "closed_count": len(closed),
         "closed": closed,
         "errors": errors,
-        "reason": "AUTO_SQUARE_OFF_15:15",
+        "reason": paper_scheduler.SQUARE_OFF_REASON,
     }
 
 
@@ -1511,7 +1512,7 @@ def fill_paper_trade_plan(plan: TradePlan) -> Dict[str, Any]:
         return {
             "success": False,
             "error": (
-                "INTRADAY/SCALPING paper entries blocked after 03:15 PM IST "
+                f"INTRADAY/SCALPING paper entries blocked after {paper_scheduler.INTRADAY_SQUARE_OFF.strftime('%I:%M %p')} IST "
                 "(Angel One MIS square-off cutoff)."
             ),
             "square_off_cutoff": True,
@@ -2708,7 +2709,7 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
                     "max_concurrent_positions": PAPER_MAX_OPEN_SCRIPS,
                     "trading_window": "09:30 AM - 02:45 PM IST",
                     "protection": "Stop Loss + Trailing SL + Auto Target",
-                    "force_market_close_exit": "Enabled (03:15 PM IST)"
+                    "force_market_close_exit": "Enabled (03:20 PM IST)"
                 }
             }
 
@@ -2815,7 +2816,7 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
                     f"Stop Loss + Trailing SL + Auto Target + Day PnL flatten "
                     f"(+₹{_lim.profit_target_inr:,.0f} / −₹{_lim.loss_limit_inr:,.0f} gross)"
                 ),
-                "force_market_close_exit": "Enabled (03:15 PM IST)",
+                "force_market_close_exit": "Enabled (03:20 PM IST)",
                 "day_profit_target": f"+₹{_lim.profit_target_inr:,.0f}",
                 "day_loss_limit_flatten": f"−₹{_lim.loss_limit_inr:,.0f}",
                 "day_net_profit_if_target_inr": _proj.get("net_profit_if_target_hit_inr"),
@@ -3462,7 +3463,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                         <tr><td>Max Trades Allowed</td><td><strong id="m-trades">3 Trades</strong></td></tr>
                         <tr><td>Max Concurrent Positions</td><td><strong id="m-pos">2 Positions</strong></td></tr>
                         <tr><td>Trading Window</td><td><strong id="m-window">09:30 AM - 02:45 PM IST</strong></td></tr>
-                        <tr><td>Force Market Close Exit</td><td><strong style="color:var(--accent-green);">Enabled (03:15 PM IST)</strong></td></tr>
+                        <tr><td>Force Market Close Exit</td><td><strong style="color:var(--accent-green);">Enabled (03:20 PM IST)</strong></td></tr>
                     </tbody>
                 </table>
 
@@ -3490,7 +3491,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                         <tr><td>09:30 AM</td><td>Engine Activation</td><td>[DEMO] Window open placeholder</td><td><span class="badge badge-amber">DEMO</span></td></tr>
                         <tr><td>09:42 AM</td><td>Opportunity Scanning</td><td>[DEMO] Scan status placeholder</td><td><span class="badge badge-amber">DEMO</span></td></tr>
                         <tr><td>02:45 PM</td><td>Trading Window Close</td><td>[DEMO] Scheduled window close</td><td><span class="badge badge-amber">DEMO</span></td></tr>
-                        <tr><td>03:15 PM</td><td>Force Market Exit</td><td>[DEMO] Scheduled force exit</td><td><span class="badge badge-amber">DEMO</span></td></tr>
+                        <tr><td>03:20 PM</td><td>Force Market Exit</td><td>[DEMO] Scheduled force exit</td><td><span class="badge badge-amber">DEMO</span></td></tr>
                         <tr><td>03:30 PM</td><td>EOD Reconciliation</td><td>[DEMO] Scheduled EOD reconciliation</td><td><span class="badge badge-amber">DEMO</span></td></tr>
                     </tbody>
                 </table>
@@ -3771,7 +3772,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             <div class="sub-text" style="margin-top:10px;">
                 Per-trade SL/Target auto-exit is active. Day flatten uses your saved gross limits above
                 (default <strong>+₹1,500</strong> profit / <strong>−₹2,000</strong> loss) — then blocks new paper entries until next IST day.
-                INTRADAY/SCALPING also square-off at 03:15 PM IST (Angel MIS parity).
+                INTRADAY/SCALPING also square-off at 03:20 PM IST (Angel MIS parity).
             </div>
         </div>
 
@@ -5602,7 +5603,7 @@ def start_dashboard_server():
         fill_fn=fill_paper_trade_plan,
         interval_sec=5.0,
     )
-    # Angel MIS parity: force-close INTRADAY/SCALPING paper at 15:15 IST
+    # Angel MIS parity: force-close INTRADAY/SCALPING paper at paper_scheduler.INTRADAY_SQUARE_OFF IST
     try:
         so = _square_off_due_paper_positions(now_ist())
         if so.get("closed_count"):
@@ -5650,7 +5651,7 @@ def start_dashboard_server():
     print("[*] Angel One WebSocket market data starting in background…")
     print("[*] Paper trades require live Angel LTP (fail closed if quote unavailable)")
     print("[*] Paper positions persist across opportunity rescan / server restart")
-    print("[*] INTRADAY/SCALPING paper auto square-off at 03:15 PM IST (Angel MIS parity)")
+    print("[*] INTRADAY/SCALPING paper auto square-off at 03:20 PM IST (Angel MIS parity)")
     print("="*70 + "\n")
     
     def _open_browser():

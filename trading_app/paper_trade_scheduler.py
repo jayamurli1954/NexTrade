@@ -4,7 +4,7 @@ Paper trade start-time scheduler + intraday square-off (IST).
 Arms a validated TradePlan to fire at 09:15 / 09:30 / 10:00 … same day.
 Fill still requires market-open + Angel WS LTP (OIE-001). Does not change risk limits.
 
-Also hosts Angel MIS-parity square-off at 15:15 IST for INTRADAY/SCALPING paper.
+Also hosts Angel MIS-parity square-off (INTRADAY_SQUARE_OFF, 15:20 IST) for INTRADAY/SCALPING paper.
 """
 
 from __future__ import annotations
@@ -37,8 +37,13 @@ PRESET_START_SLOTS = (
 ARMING_OPEN = dt_time(9, 0)
 MARKET_OPEN = dt_time(9, 15)
 MARKET_CLOSE = dt_time(15, 30)
-# Angel One / NSE MIS-style forced square-off (algo & paper intraday)
-INTRADAY_SQUARE_OFF = dt_time(15, 15)
+# Forced square-off for paper INTRADAY/SCALPING. From 7 Dec 2026 all NSE stocks trade continuously
+# to 15:30 (closing auction after), and Angel One squares off equity MIS at 15:25 (best effort).
+# 15:20 sits just inside that. Before 7 Dec this was 15:15, when F&O-list stocks stopped continuous
+# trading at 15:15 and Angel's equity MIS cutoff was earlier.
+INTRADAY_SQUARE_OFF = dt_time(15, 20)
+# Exit reason written on square-off trades (older trades keep AUTO_SQUARE_OFF_15:15).
+SQUARE_OFF_REASON = "AUTO_SQUARE_OFF_" + INTRADAY_SQUARE_OFF.strftime("%H:%M")
 # Styles that must not carry overnight (matches Angel MIS auto square-off)
 SQUARE_OFF_STYLES = frozenset({"INTRADAY", "SCALPING"})
 
@@ -49,13 +54,13 @@ _square_off_worker_started = False
 
 
 def is_square_off_style(trading_style: Any) -> bool:
-    """True for same-day styles that Angel RMS would force-close at 15:15 IST."""
+    """True for same-day styles that Angel RMS would force-close at the intraday square-off."""
     style = str(trading_style or "").strip().upper().replace(" ", "_")
     return style in SQUARE_OFF_STYLES
 
 
 def is_past_intraday_square_off(now: datetime) -> bool:
-    """True once wall-clock IST is at or after 15:15 (weekends always treat as past for leftovers)."""
+    """True once wall-clock IST is at or after INTRADAY_SQUARE_OFF (weekends always treat as past for leftovers)."""
     if now.weekday() in (5, 6):
         return True
     return now.time() >= INTRADAY_SQUARE_OFF
@@ -72,7 +77,7 @@ def parse_position_open_date(pos: Dict[str, Any]) -> Optional[str]:
 
 def position_needs_intraday_square_off(pos: Dict[str, Any], now: datetime) -> bool:
     """
-    INTRADAY/SCALPING paper positions must close at 15:15 IST (Angel parity).
+    INTRADAY/SCALPING paper positions must close at INTRADAY_SQUARE_OFF IST (Angel parity).
     Also closes overnight leftovers that somehow remained OPEN after a prior session.
     """
     if str(pos.get("status") or "OPEN").upper() != "OPEN":
@@ -312,9 +317,16 @@ _EXIT_REASON_LABELS = {
     "AUTO_STOP_LOSS_HIT": "Stop-loss hit",
     "AUTO_TARGET_HIT": "Target hit",
     "AUTO_TRAILING_STOP_HIT": "Trailing stop hit",
-    "INTRADAY_SQUARE_OFF": "15:15 square-off",
     "USER_CLOSE": "Closed manually",
 }
+
+
+def _exit_label(reason: str) -> str:
+    if reason in _EXIT_REASON_LABELS:
+        return _EXIT_REASON_LABELS[reason]
+    if reason.startswith("AUTO_SQUARE_OFF_"):          # AUTO_SQUARE_OFF_15:20 (or older 15:15)
+        return "Square-off " + reason[len("AUTO_SQUARE_OFF_"):]
+    return reason.replace("_", " ").title() or "Closed"
 
 
 def attach_outcomes(orders: List[Dict[str, Any]], trades: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -336,7 +348,7 @@ def attach_outcomes(orders: List[Dict[str, Any]], trades: List[Dict[str, Any]]) 
             "exit_price": t.get("exit_price"),
             "closed_at": t.get("timestamp"),
             "exit_reason": reason,
-            "exit_label": _EXIT_REASON_LABELS.get(reason, reason.replace("_", " ").title() or "Closed"),
+            "exit_label": _exit_label(reason),
             "net_pnl": None if pnl is None else round(float(pnl), 2),
         }
     return orders
@@ -413,7 +425,7 @@ def start_square_off_worker(
     interval_sec: float = 15.0,
 ) -> None:
     """
-    Idempotent worker — at/after 15:15 IST forces INTRADAY/SCALPING paper square-off
+    Idempotent worker — at/after INTRADAY_SQUARE_OFF IST forces INTRADAY/SCALPING paper square-off
     (Angel One MIS parity). Also sweeps overnight leftovers.
     """
     global _square_off_worker_started
@@ -426,12 +438,13 @@ def start_square_off_worker(
         while True:
             try:
                 # square_off_fn filters via position_needs_intraday_square_off
-                # (15:15 same-day + overnight leftovers).
+                # (same-day cutoff + overnight leftovers).
                 out = square_off_fn()
                 closed = int((out or {}).get("closed_count") or 0)
                 if closed:
                     logger.warning(
-                        "AUTO SQUARE-OFF 15:15 IST closed %d paper position(s) at %s",
+                        "AUTO SQUARE-OFF %s IST closed %d paper position(s) at %s",
+                        INTRADAY_SQUARE_OFF.strftime("%H:%M"),
                         closed,
                         now_fn().strftime("%H:%M:%S"),
                     )

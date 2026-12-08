@@ -82,6 +82,11 @@ class TestPaperTradeScheduler(unittest.TestCase):
         self.assertEqual(out["net_pnl"], -491.27)          # net preferred over gross
         self.assertEqual(out["closed_at"], "2026-07-29 09:31:10")
 
+    def test_square_off_labels_old_and_new(self):
+        self.assertEqual(sched._exit_label("AUTO_SQUARE_OFF_15:20"), "Square-off 15:20")
+        self.assertEqual(sched._exit_label("AUTO_SQUARE_OFF_15:15"), "Square-off 15:15")
+        self.assertEqual(sched._exit_label("AUTO_TARGET_HIT"), "Target hit")
+
     def test_outcome_skipped_without_link_or_match(self):
         now = datetime(2026, 7, 29, 9, 5, tzinfo=IST)
         sched.arm_order(_plan(), "09:30", now=now)                 # ARMED, no trade
@@ -102,9 +107,10 @@ class TestPaperTradeScheduler(unittest.TestCase):
         self.assertTrue(sched.cancel_order(sid)["success"])
         self.assertEqual(len(sched.due_armed_orders(datetime(2026, 7, 29, 10, 1, tzinfo=IST))), 0)
 
-    def test_square_off_at_1515(self):
-        before = datetime(2026, 7, 29, 15, 14, 59, tzinfo=IST)
-        after = datetime(2026, 7, 29, 15, 15, 0, tzinfo=IST)
+    def test_square_off_at_1520(self):
+        before = datetime(2026, 7, 29, 15, 19, 59, tzinfo=IST)
+        after = datetime(2026, 7, 29, 15, 20, 0, tzinfo=IST)
+        self.assertEqual(sched.SQUARE_OFF_REASON, "AUTO_SQUARE_OFF_15:20")
         self.assertFalse(sched.is_past_intraday_square_off(before))
         self.assertTrue(sched.is_past_intraday_square_off(after))
         self.assertTrue(sched.is_square_off_style("INTRADAY"))
@@ -118,10 +124,10 @@ class TestPaperTradeScheduler(unittest.TestCase):
             "timestamp": "2026-07-29 09:15:07",
         }
         self.assertFalse(
-            sched.position_needs_intraday_square_off(pos, datetime(2026, 7, 29, 15, 14, tzinfo=IST))
+            sched.position_needs_intraday_square_off(pos, datetime(2026, 7, 29, 15, 19, tzinfo=IST))
         )
         self.assertTrue(
-            sched.position_needs_intraday_square_off(pos, datetime(2026, 7, 29, 15, 15, tzinfo=IST))
+            sched.position_needs_intraday_square_off(pos, datetime(2026, 7, 29, 15, 20, tzinfo=IST))
         )
         # Overnight leftover
         self.assertTrue(
