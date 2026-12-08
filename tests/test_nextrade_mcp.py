@@ -65,7 +65,8 @@ class TestNexTradeReadonlyMcp(unittest.TestCase):
         self.assertIn(("GET", "/api/ltp?symbol=RELIANCE&exchange=NSE"), _FakeDashboard.calls)
 
     def test_side_effect_endpoints_are_refused(self):
-        for path in ("/api/opportunities/rescan", "/api/download_excel", "/api/execute_paper_trade"):
+        for path in ("/api/opportunities/rescan", "/api/external_scan/run", "/api/download_excel",
+                     "/api/execute_paper_trade"):
             with self.assertRaises(ValueError):
                 srv._get_raw(f"http://127.0.0.1:{self.port}", path)
         self.assertEqual(_FakeDashboard.calls, [])
@@ -95,7 +96,7 @@ class TestNexTradeReadonlyMcp(unittest.TestCase):
     def test_no_tool_can_change_anything(self):
         tools = asyncio.run(srv.mcp.list_tools())
         names = {t.name for t in tools}
-        self.assertEqual(len(names), 12)
+        self.assertEqual(len(names), 13)
         bad = re.compile(r"place|order_create|execute|arm|cancel|close|modify|delete|rescan|square", re.I)
         self.assertEqual([n for n in names if bad.search(n) and n != "scheduled_paper_orders"], [])
 

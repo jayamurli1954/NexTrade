@@ -70,3 +70,5 @@ Thumbs.db
 *.backup
 .gitignore.bak 
 config.json.backup* 
+storage/external_scan/
+research/orb_3r_filter/trades.csv

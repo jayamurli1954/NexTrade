@@ -49,6 +49,7 @@ READ_ENDPOINTS = frozenset({
     "/api/premarket",
     "/api/watchlist",
     "/api/mandate/today",
+    "/api/external_scan",
 })
 
 SYMBOL_RE = re.compile(r"^[A-Z0-9][A-Z0-9&\-]{0,24}$")
@@ -203,6 +204,13 @@ def watchlist() -> str:
 def day_mandate() -> str:
     """Today's trading mandate: regime, allowed styles and day risk limits."""
     return _fetch("/api/mandate/today")
+
+
+@mcp.tool()
+def breakout_scan() -> str:
+    """Today's NIFTY 500 opening-range breakouts (india-scanner) with their time-machine replays,
+    plus the pre-market daily setups. Read-only: what the Opportunities tab shows."""
+    return _fetch("/api/external_scan")
 
 
 if __name__ == "__main__":

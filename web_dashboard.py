@@ -70,6 +70,7 @@ from trading_app.paper_day_risk_policy import (
     save_policy,
 )
 from trading_app.opportunity_engine import OpportunityEngine, TradeOpportunity
+from trading_app import external_scan
 from trading_app.opportunity_scanner import (
     start_opportunity_scanner,
     get_cached_signals,
@@ -1990,6 +1991,14 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
             self.wfile.write(json.dumps(payload).encode("utf-8"))
             return
 
+        if path == "/api/external_scan":
+            self._set_json_headers(200)
+            day = (parse_qs(parsed.query).get("date") or [None])[0]
+            if day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                day = None
+            self.wfile.write(json.dumps(external_scan.load_result(day)).encode("utf-8"))
+            return
+
         if path == "/api/opportunities/rescan":
             self._set_json_headers(200)
             started = request_rescan_async()
@@ -2153,6 +2162,11 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
         global PAPER_DAY_HALTED, PAPER_DAY_HALT_REASON, PAPER_DAY_HALT_DATE
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path == "/api/external_scan/run":
+            self._set_json_headers(200)
+            self.wfile.write(json.dumps(external_scan.request_run()).encode("utf-8"))
+            return
 
         # OPT-PAPER: start / stop / toggle strategies (paper only, no broker orders)
         if path in ("/api/options_paper/start", "/api/options_paper/stop", "/api/options_paper/config"):
@@ -3579,6 +3593,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
     <!-- TAB 2: OPPORTUNITIES -->
     <div id="tab-opportunities" class="tab-content">
         <div id="opp-container">Loading trade opportunities...</div>
+        <div id="ext-scan-container" style="margin-top:18px;"></div>
     </div>
 
     <style>
@@ -4603,6 +4618,104 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                 </div>`;
         }
 
+        // ---- india-scanner + india-timemachine (NIFTY 500 breakouts beyond the watchlist) ----
+        let _extScanTimer = null;
+        function extEsc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+        function extNum(v, d) {
+            const n = Number(v);
+            return (v === null || v === undefined || !Number.isFinite(n)) ? '—' : n.toFixed(d);
+        }
+        function extVerdictStyle(v) {
+            const t = String(v || '').toLowerCase();
+            if (/(toward the stop|no edge|avoid|negative)/.test(t)) return 'color:#f87171;';
+            if (/(toward the target|positive)/.test(t)) return 'color:#4ade80;';
+            return 'color:#fbbf24;';
+        }
+        function extChecksHtml(c) {
+            if (!c) return '<span style="color:#94a3b8;">—</span>';
+            if (c.error) return `<span title="${extEsc(c.error)}" style="color:#94a3b8;">n/a</span>`;
+            const mark = (ok, label) => `<span style="margin-right:4px;font-weight:600;color:${ok ? '#4ade80' : '#f87171'};">${label}${ok ? '✓' : '✗'}</span>`;
+            const tip = `Trend: prev close ${c.trend_ok ? 'above' : 'below'} 50-day SMA ${extNum(c.sma50, 2)}
+`
+                + `Range: ${extNum(c.atr_used_pct, 0)}% of ATR ${extNum(c.atr14, 2)} used, ${extNum(c.atr_left_R, 1)}R left
+`
+                + `Zone: ${c.resistance == null ? 'no seller level above' : 'seller level ' + extNum(c.resistance, 2) + ' (' + extNum(c.room_R, 1) + 'R away)'}`;
+            return `<span title="${extEsc(tip)}">${mark(c.trend_ok, 'T')}${mark(c.range_ok, 'R')}${mark(c.zone_ok, 'Z')}</span>`;
+        }
+        async function runExternalScan() {
+            try {
+                const res = await fetch('/api/external_scan/run', {method: 'POST'});
+                const out = await res.json();
+                alert(out.message || 'Requested.');
+            } catch (e) { alert('Could not start the scan: ' + e); }
+            fetchExternalScan();
+        }
+        async function fetchExternalScan() {
+            const box = document.getElementById('ext-scan-container');
+            if (!box) return;
+            let d;
+            try {
+                d = await (await fetch('/api/external_scan')).json();
+            } catch (e) {
+                box.innerHTML = '<div class="card"><p style="color:#f87171;">Breakout scan unavailable: ' + extEsc(e) + '</p></div>';
+                return;
+            }
+            const st = d.stages || {};
+            const busy = d.running || d.status === 'not_run' || d.status === 'running' || d.status === 'waiting_for_orb' || d.status === 'retrying';
+            if (busy && !_extScanTimer) _extScanTimer = setInterval(fetchExternalScan, 20000);
+            if (!busy && _extScanTimer) { clearInterval(_extScanTimer); _extScanTimer = null; }
+            const statusText = {
+                not_run: 'Not run yet today (starts with the dashboard on weekdays from 08:00).',
+                running: 'Running…', waiting_for_orb: 'Daily scan done; breakout scan runs after ' + extEsc((d.config || {}).orb_at || '10:15') + '.',
+                retrying: 'Last attempt failed; retrying in 15 minutes.', done: 'Done.', error: 'Failed: ' + extEsc(d.error || ''),
+            }[d.status] || extEsc(d.status);
+            const rep = st.replays ? ` · replays ${st.replays.done}/${st.replays.of}` : '';
+            const ranked = (d.breakouts || []).slice().sort((x, y) =>
+                ((y.replay ? 1 : 0) - (x.replay ? 1 : 0))
+                || ((y.hit || {}).pct_over || 0) - ((x.hit || {}).pct_over || 0));
+            const rows = ranked.map(b => {
+                const h = b.hit || {}, p = b.plan, r = b.replay || {}, hi = b.history || {};
+                const trade = p ? `<button class="btn btn-green" style="padding:3px 8px;font-size:12px;" onclick="populateTicket('${extEsc(b.symbol)}', ${p.entry}, ${p.stop}, ${p.target}, 'BUY', 'INTRADAY', 'Opening Range Breakout (ORB)', ${p.qty})">🎟️ Trade</button>` : '';
+                const replay = b.replay
+                    ? `${extNum(r.p_target,0)}% / ${extNum(r.p_stop,0)}% · ${extNum(r.avg_R_net,2)}R`
+                    : (b.replay_error ? `<span title="${extEsc(b.replay_error)}" style="color:#f87171;">error</span>` : '<span style="color:#94a3b8;">—</span>');
+                const hist = b.history
+                    ? `${hi.triggered ?? '—'} fired: ${hi.target ?? 0}T / ${hi.stop ?? 0}S · ${extNum(hi.avg_R_net,2)}R`
+                    : '<span style="color:#94a3b8;">—</span>';
+                const notes = (b.verdict_notes || []).concat(b.warnings || []).join(' | ');
+                return `<tr>
+                    <td><b>${extEsc(b.symbol)}</b>${h.cas ? ' <span title="Closing-auction stock" style="color:#94a3b8;">CAS</span>' : ''}</td>
+                    <td>${extEsc(h.at || '')}</td>
+                    <td>${p ? extNum(p.entry,2) : extNum(h.price,2)}</td>
+                    <td>${p ? extNum(p.stop,2) : '—'}</td>
+                    <td>${p ? extNum(p.target,2) : '—'}</td>
+                    <td>${p ? extNum(p.risk_pct,2) + '%' : '—'}</td>
+                    <td>${p ? p.qty : '—'}</td>
+                    <td>${replay}</td>
+                    <td>${hist}</td>
+                    <td>${extChecksHtml(b.checks)}</td>
+                    <td title="${extEsc(notes)}" style="${extVerdictStyle(b.verdict)}">${extEsc(b.verdict || '')}</td>
+                    <td>${trade}</td></tr>`;
+            }).join('');
+            const daily = (d.daily || []).slice(0, 30).map(h =>
+                `<span style="display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border-radius:10px;background:rgba(148,163,184,.15);" title="${extEsc((h.setups || []).join(', '))}">${extEsc(h.symbol)} <span style="color:#94a3b8;">${extEsc((h.setups || []).join(', '))}</span></span>`).join('');
+            box.innerHTML = `<div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <h3 style="margin:0;">📡 Breakouts beyond the watchlist <span style="font-weight:normal;color:#94a3b8;font-size:13px;">NIFTY 500 · india-scanner + india-timemachine</span></h3>
+                    <button class="btn" onclick="runExternalScan()" ${busy && d.running ? 'disabled' : ''}>↻ Run breakout scan now</button>
+                </div>
+                <p style="color:#94a3b8;margin:6px 0;">${statusText}${d.orb_as_of ? ' · breakouts as of ' + extEsc(d.orb_as_of) : ''}${d.orb_scanned ? ' · ' + d.orb_scanned + ' charts' : ''}${rep}</p>
+                <p style="color:#94a3b8;font-size:12px;margin:0 0 8px;">Plan: buy the breakout, stop at the opening-range midpoint, target 1R, flat by ${extEsc((d.config || {}).until || '15:20')}. Replays = target% / stop% and average R after charges over resampled sessions; Past = the same rule on this stock's earlier sessions. Checks T·R·Z (trend above 50-day SMA, target fits the ATR left, no seller level before target) are for reference: over 10,187 NIFTY 500 breakouts (Sep–Dec 2026) passing all three did <b>worse</b>, not better. A scan is a list of charts, not a list of buys — Trade only fills the ticket.</p>
+                ${rows ? `<div style="overflow-x:auto;"><table class="data-table" style="width:100%;font-size:13px;">
+                    <thead><tr><th>Symbol</th><th>Trigger</th><th>Entry</th><th>Stop</th><th>Target</th><th>Risk</th><th>Qty</th><th>Replays T/S · avg R</th><th>Past sessions</th><th title="Trend (above 50-day SMA) · Range (target fits in ATR left) · Zone (no seller level before target)">Checks T·R·Z</th><th>Verdict</th><th></th></tr></thead>
+                    <tbody>${rows}</tbody></table></div>`
+                    : (st.orb && st.orb.ok ? '<p>No opening-range breakouts today.</p>' : '')}
+                ${daily ? `<details style="margin-top:10px;"><summary>Daily setups (pre-market, ${(d.daily || []).length})</summary><div style="margin-top:6px;">${daily}</div></details>` : ''}
+            </div>`;
+        }
+
         async function fetchOpportunities() {
             if (_oppFetchInFlight) return;
             _oppFetchInFlight = true;
@@ -5539,6 +5652,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
         fetchStrategies();
         updateStatus();
         fetchOpportunities();
+        fetchExternalScan();
         fetchWatchlist();
         fetchHoldings();
         fetchPremarket();
@@ -5597,6 +5711,8 @@ def start_dashboard_server():
     _amb._last_error = None
     start_angel_market_data()
     start_opportunity_scanner()
+    # india-scanner + india-timemachine (vendored, MIT): NIFTY 500 breakouts and their replays.
+    external_scan.start_external_scan()
     paper_scheduler.start_scheduler_worker(
         now_fn=now_ist,
         market_open_fn=is_market_open,
