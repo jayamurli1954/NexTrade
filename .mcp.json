@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "nextrade": {
+      "command": "python",
+      "args": ["mcp_server/nextrade_readonly.py"]
+    }
+  }
+}
