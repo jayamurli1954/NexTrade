@@ -4620,6 +4620,8 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
 
         // ---- india-scanner + india-timemachine (NIFTY 500 breakouts beyond the watchlist) ----
         let _extScanTimer = null;
+        let _extShowAll = false;
+        const EXT_ROWS = 25;
         function extEsc(v) {
             return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
         }
@@ -4675,7 +4677,10 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             const ranked = (d.breakouts || []).slice().sort((x, y) =>
                 ((y.replay ? 1 : 0) - (x.replay ? 1 : 0))
                 || ((y.hit || {}).pct_over || 0) - ((x.hit || {}).pct_over || 0));
-            const rows = ranked.map(b => {
+            const shown = _extShowAll ? ranked : ranked.slice(0, EXT_ROWS);
+            const more = ranked.length > EXT_ROWS
+                ? `<p style="margin:6px 0;"><a href="#" onclick="_extShowAll=!_extShowAll;fetchExternalScan();return false;">${_extShowAll ? 'Show top ' + EXT_ROWS : 'Show all ' + ranked.length + ' breakouts'}</a></p>` : '';
+            const rows = shown.map(b => {
                 const h = b.hit || {}, p = b.plan, r = b.replay || {}, hi = b.history || {};
                 const trade = p ? `<button class="btn btn-green" style="padding:3px 8px;font-size:12px;" onclick="populateTicket('${extEsc(b.symbol)}', ${p.entry}, ${p.stop}, ${p.target}, 'BUY', 'INTRADAY', 'Opening Range Breakout (ORB)', ${p.qty})">🎟️ Trade</button>` : '';
                 const replay = b.replay
@@ -4686,7 +4691,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                     : '<span style="color:#94a3b8;">—</span>';
                 const notes = (b.verdict_notes || []).concat(b.warnings || []).join(' | ');
                 return `<tr>
-                    <td><b>${extEsc(b.symbol)}</b>${h.cas ? ' <span title="Closing-auction stock" style="color:#94a3b8;">CAS</span>' : ''}</td>
+                    <td><b>${extEsc(b.symbol)}</b>${(h.session_close && h.session_close < '15:30') ? ` <span title="Continuous trading ends ${extEsc(h.session_close)} (closing auction after)" style="color:#fbbf24;">ends ${extEsc(h.session_close)}</span>` : ''}</td>
                     <td>${extEsc(h.at || '')}</td>
                     <td>${p ? extNum(p.entry,2) : extNum(h.price,2)}</td>
                     <td>${p ? extNum(p.stop,2) : '—'}</td>
@@ -4710,7 +4715,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                 <p style="color:#94a3b8;font-size:12px;margin:0 0 8px;">Plan: buy the breakout, stop at the opening-range midpoint, target 1R, flat by ${extEsc((d.config || {}).until || '15:20')}. Replays = target% / stop% and average R after charges over resampled sessions; Past = the same rule on this stock's earlier sessions. Checks T·R·Z (trend above 50-day SMA, target fits the ATR left, no seller level before target) are for reference: over 10,187 NIFTY 500 breakouts (Sep–Dec 2026) passing all three did <b>worse</b>, not better. A scan is a list of charts, not a list of buys — Trade only fills the ticket.</p>
                 ${rows ? `<div style="overflow-x:auto;"><table class="data-table" style="width:100%;font-size:13px;">
                     <thead><tr><th>Symbol</th><th>Trigger</th><th>Entry</th><th>Stop</th><th>Target</th><th>Risk</th><th>Qty</th><th>Replays T/S · avg R</th><th>Past sessions</th><th title="Trend (above 50-day SMA) · Range (target fits in ATR left) · Zone (no seller level before target)">Checks T·R·Z</th><th>Verdict</th><th></th></tr></thead>
-                    <tbody>${rows}</tbody></table></div>`
+                    <tbody>${rows}</tbody></table></div>${more}`
                     : (st.orb && st.orb.ok ? '<p>No opening-range breakouts today.</p>' : '')}
                 ${daily ? `<details style="margin-top:10px;"><summary>Daily setups (pre-market, ${(d.daily || []).length})</summary><div style="margin-top:6px;">${daily}</div></details>` : ''}
             </div>`;
