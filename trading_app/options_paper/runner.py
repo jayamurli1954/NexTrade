@@ -172,6 +172,7 @@ def spec_to_params(spec: dict):
                   min_premium=float(spec.get("min_premium", 0.5 * tp)),
                   max_premium=float(spec.get("max_premium", 1.5 * tp)),
                   leg_target_pct=spec.get("leg_target_pct"), hedge_premium=spec.get("hedge_premium"),
+                  # Re-entries disabled: backtest showed round-trip leg cost (slippage+charges) exceeds recoverable profit
                   max_adjustments=0,
                   max_dte=0 if spec.get("expiry_day_only") else (None if spec.get("max_dte") is None else int(spec["max_dte"])))
     name = spec.get("name") or f"{kind}_{symbol.lower()}"
