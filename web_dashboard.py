@@ -1391,7 +1391,7 @@ _refresh_paper_day_halt_calendar()  # IST day PnL → 0 + clear stale day halt o
 # Phase 7K Managers
 strategy_registry = StrategyRegistry()
 regime_engine = RegimeRecommendationEngine(strategy_registry)
-mandate_manager = DailyMandateManager()
+mandate_manager = DailyMandateManager(state_path=os.path.join(_WORKSPACE_DIR, "storage", "mandate", "today.json"))
 paper_observation_logger = PaperObservationLogger()
 PAPER_FILL_MAX_AGE_SEC = 15.0
 

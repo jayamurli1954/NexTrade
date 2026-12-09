@@ -10,6 +10,8 @@ import uuid
 import hashlib
 import json
 import logging
+import os
+from pathlib import Path
 from dataclasses import dataclass, field, asdict
 from typing import List, Dict, Any, Optional
 from datetime import datetime
@@ -113,9 +115,48 @@ class DailyMandate:
 class DailyMandateManager:
     """Manages creation, approval, and U5 boundary enforcement for Daily Mandates."""
 
-    def __init__(self):
+    def __init__(self, state_path: Optional[Path] = None, today: Optional[str] = None):
         self._current_mandate: Optional[DailyMandate] = None
         self._mandate_history: Dict[str, DailyMandate] = {}
+        # When set, today's mandate (and its approval) is saved here so a dashboard
+        # restart keeps it. Only a mandate for the same trading date is restored.
+        self._state_path: Optional[Path] = Path(state_path) if state_path else None
+        if self._state_path:
+            self._restore(today or datetime.now().strftime("%Y-%m-%d"))
+
+    def _save(self) -> None:
+        m = self._current_mandate
+        if not self._state_path or not m:
+            return
+        try:
+            data = asdict(m)
+            data["state"] = m.state.value
+            self._state_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = self._state_path.with_suffix(".tmp")
+            tmp.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            os.replace(tmp, self._state_path)
+        except Exception as e:  # persistence must never block trading decisions
+            logger.warning("Could not save mandate state: %s", e)
+
+    def _restore(self, today: str) -> None:
+        try:
+            if not self._state_path.is_file():
+                return
+            data = json.loads(self._state_path.read_text(encoding="utf-8"))
+            if data.get("trading_date") != today:
+                logger.info("Saved mandate is for %s, not %s; starting fresh.", data.get("trading_date"), today)
+                return
+            data["limits"] = MandateLimits(**data.get("limits") or {})
+            data["state"] = MandateState(data["state"])
+            mandate = DailyMandate(**data)
+            if mandate.mandate_hash and mandate.mandate_hash != mandate.compute_mandate_hash():
+                logger.warning("Saved mandate %s failed its hash check; ignoring it.", mandate.mandate_id)
+                return
+            self._current_mandate = mandate
+            self._mandate_history[mandate.mandate_id] = mandate
+            logger.info("Restored mandate %s (%s) for %s", mandate.mandate_id, mandate.state.value, today)
+        except Exception as e:
+            logger.warning("Could not restore mandate state: %s", e)
 
     def create_daily_mandate(
         self,
@@ -147,6 +188,7 @@ class DailyMandateManager:
         mandate.mandate_hash = mandate.compute_mandate_hash()
         self._current_mandate = mandate
         self._mandate_history[mandate_id] = mandate
+        self._save()
         logger.info("Created Daily Mandate %s for strategy %s", mandate_id, recommended_strategy_name)
         return mandate
 
@@ -159,6 +201,7 @@ class DailyMandateManager:
         mandate.approved_by = user_id
         mandate.approved_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         mandate.state = MandateState.AUTONOMOUS_TRADING_ACTIVE
+        self._save()
         logger.info("Mandate %s APPROVED by %s. Status set to AUTONOMOUS_TRADING_ACTIVE", mandate_id, user_id)
         return mandate
 
@@ -166,6 +209,7 @@ class DailyMandateManager:
         mandate = self.get_mandate(mandate_id)
         if mandate and mandate.state == MandateState.AUTONOMOUS_TRADING_ACTIVE:
             mandate.state = MandateState.PAUSED
+            self._save()
             logger.warning("Mandate %s PAUSED: %s", mandate_id, reason)
         return mandate
 
@@ -173,6 +217,7 @@ class DailyMandateManager:
         mandate = self.get_mandate(mandate_id)
         if mandate:
             mandate.state = MandateState.SAFETY_STOPPED
+            self._save()
             logger.critical("Mandate %s SAFETY_STOPPED: %s", mandate_id, reason)
         return mandate
 

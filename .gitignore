@@ -72,3 +72,4 @@ Thumbs.db
 config.json.backup* 
 storage/external_scan/
 research/orb_3r_filter/trades.csv
+storage/mandate/
