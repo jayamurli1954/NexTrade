@@ -93,6 +93,15 @@ class TimedStraddlePaper:
         nfo = [lg.token for lg in self.s.legs if lg.open]
         return nse, nfo
 
+    @property
+    def watch_from_hm(self):
+        """Earliest time the runner must start polling for this strategy (entry time by default)."""
+        return self.p.entry_hm
+
+    def _exit_due(self, m: int, exit_m: int) -> bool:
+        """Hard time exit check for an OPEN position (positional strategies only exit on expiry day)."""
+        return m >= exit_m
+
     def _mins(self, now: datetime) -> int:
         return now.hour * 60 + now.minute
 
@@ -129,6 +138,24 @@ class TimedStraddlePaper:
                 mark = lg.exit
             pts += (mark - lg.entry) * lg.side
         return pts * self.p.qty - charges
+
+    def _track_mtm(self, quotes: Dict[str, Quote], now: Optional[datetime], mtm: Optional[float] = None) -> None:
+        """Keep the highest and lowest position MTM (net of charges so far) and when each happened.
+
+        Measured on every poll while the position is open, at the price it would cost to close
+        (ask for shorts, bid for longs). Lives in state ``extra`` so it survives restarts and,
+        for positional trades, carries across days.
+        """
+        if mtm is None:
+            mtm = self._mtm(quotes)
+        if mtm is None:
+            return
+        ex = self.s.extra
+        at = now.strftime("%Y-%m-%d %H:%M:%S") if now is not None else ""
+        if ex.get("mtm_peak") is None or mtm > ex["mtm_peak"]:
+            ex["mtm_peak"], ex["mtm_peak_time"] = round(mtm, 2), at
+        if ex.get("mtm_low") is None or mtm < ex["mtm_low"]:
+            ex["mtm_low"], ex["mtm_low_time"] = round(mtm, 2), at
 
     # ------------------------------------------------------------------ main step
     def on_tick(self, now: datetime, quotes: Dict[str, Quote]) -> None:
@@ -178,8 +205,9 @@ class TimedStraddlePaper:
 
         if self.s.phase != "OPEN":
             return
+        self._track_mtm(quotes, now)
 
-        if m >= exit_m:
+        if self._exit_due(m, exit_m):
             self._close_all(quotes, spot, vix, now, "time")
             return
 
@@ -309,6 +337,13 @@ class TimedStraddlePaper:
             "fill_vs_model_points": round(credit - model_credit, 2) if model_credit is not None else "",
             "legs": ";".join(f"{lg.symbol}:{lg.entry}->{lg.exit}({lg.exit_reason})" for lg in self.s.legs),
         }
+        n_out, out_s, out_open = self.ledger.outage_totals()
+        row.update(quote_outages=n_out, quote_outage_s=out_s, outage_while_open=out_open)
+        # The closing fills are part of the range too (the final result can be the day's high or low).
+        self._track_mtm({}, now if isinstance(now, datetime) else None, mtm=row["net_pnl"])
+        ex = self.s.extra
+        row.update(mtm_peak=ex.get("mtm_peak", ""), mtm_peak_time=ex.get("mtm_peak_time", ""),
+                   mtm_low=ex.get("mtm_low", ""), mtm_low_time=ex.get("mtm_low_time", ""))
         self.ledger.event("day_done", **row)
         self.ledger.write_summary(row)
         self._persist()

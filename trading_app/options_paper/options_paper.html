@@ -5,11 +5,27 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <title>NexTrade — Options Paper</title>
 <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
+<script>
+(function () {
+  // One theme for the dashboard and every embedded page (same origin, same key).
+  try { if (localStorage.getItem('nextradeTheme') === 'dark') document.documentElement.classList.add('dark'); } catch (e) {}
+  window.addEventListener('storage', function (e) {
+    if (e.key === 'nextradeTheme') document.documentElement.classList.toggle('dark', e.newValue === 'dark');
+  });
+})();
+</script>
 <style>
 :root {
+  --bg:#f4f6fb; --card:#ffffff; --hover:#eef2f8; --border:#e3e7ef;
+  --green:#15803d; --blue:#2563eb; --amber:#b45309; --red:#b91c1c;
+  --text:#111827; --muted:#6b7280; --input:#ffffff; --on-accent:#ffffff; --row-line:#eef1f6;
+  color-scheme: light;
+}
+html.dark {
   --bg:#0a0e17; --card:#131927; --hover:#1c2438; --border:#232d42;
   --green:#00e676; --blue:#29b6f6; --amber:#ffb300; --red:#ff5252;
-  --text:#f0f4f8; --muted:#8a99ad;
+  --text:#f0f4f8; --muted:#8a99ad; --input:#0a0e17; --on-accent:#000000; --row-line:var(--row-line);
+  color-scheme: dark;
 }
 *{box-sizing:border-box;margin:0;padding:0;font-family:Outfit,sans-serif}
 html,body{background:var(--bg);color:var(--text)}
@@ -17,7 +33,7 @@ a{color:var(--blue);text-decoration:none}
 .top{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap;
   padding:10px 14px;border-bottom:1px solid var(--border)}
 .brand{display:flex;align-items:center;gap:10px;font-weight:700}
-.logo{background:var(--green);color:#000;padding:4px 10px;border-radius:6px;font-size:12px}
+.logo{background:var(--green);color:var(--on-accent);padding:4px 10px;border-radius:6px;font-size:12px}
 .badge{padding:3px 8px;border-radius:6px;font-size:11px;font-weight:600;border:1px solid}
 .badge-green{color:var(--green);border-color:var(--green);background:rgba(0,230,118,.12)}
 .badge-amber{color:var(--amber);border-color:var(--amber);background:rgba(255,179,0,.12)}
@@ -29,15 +45,15 @@ a{color:var(--blue);text-decoration:none}
   padding:8px 10px;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;align-items:center}
 .body{padding:10px}
 .btn{border:none;border-radius:8px;padding:9px 16px;font-weight:600;cursor:pointer;font-size:13px}
-.btn-green{background:var(--green);color:#000}.btn-red{background:var(--red);color:#fff}
+.btn-green{background:var(--green);color:var(--on-accent)}.btn-red{background:var(--red);color:#fff}
 .btn:disabled{opacity:.4;cursor:not-allowed}
 table{width:100%;border-collapse:collapse;font-size:12px}
-th,td{padding:6px 8px;text-align:left;border-bottom:1px solid rgba(35,45,66,.6);white-space:nowrap}
+th,td{padding:6px 8px;text-align:left;border-bottom:1px solid var(--row-line);white-space:nowrap}
 th{color:var(--muted);font-weight:600}
 .up{color:var(--green)}.down{color:var(--red)}.muted{color:var(--muted)}
 .msg{font-size:12px;margin-top:8px;min-height:16px}
 .events{max-height:420px;overflow:auto;font-size:11px}
-.events div{padding:4px 10px;border-bottom:1px solid rgba(35,45,66,.5)}
+.events div{padding:4px 10px;border-bottom:1px solid var(--row-line)}
 .strat{border:1px solid var(--border);border-radius:8px;margin-bottom:10px}
 .strat-head{display:flex;justify-content:space-between;align-items:center;padding:8px 10px;background:var(--hover)}
 .switch{display:flex;align-items:center;gap:8px;font-size:12px}
@@ -163,9 +179,12 @@ function renderLive(list) {
 function renderSummary(rows) {
   const t = document.getElementById('summary');
   if (!rows.length) { t.innerHTML = '<tr><td class="muted">No completed paper days yet.</td></tr>'; return; }
-  t.innerHTML = '<tr><th>Date</th><th>Strategy</th><th>Credit</th><th>Exit</th><th>Charges</th><th>Net P&amp;L</th><th>Fill − model</th></tr>' +
+  t.innerHTML = '<tr><th>Date</th><th>Strategy</th><th>Credit</th><th>Exit</th><th>Charges</th><th>Net P&amp;L</th><th>Peak MTM</th><th>Low MTM</th><th>Fill − model</th></tr>' +
     rows.map(r => `<tr><td>${r.date}</td><td>${r.strategy}</td><td>${r.entry_credit}</td><td>${r.exit_reason}</td>
-      <td>${r.charges}</td><td class="${cls(r.net_pnl)}">₹${r.net_pnl}</td><td>${r.fill_vs_model_points || '—'}</td></tr>`).join('');
+      <td>${r.charges}</td><td class="${cls(r.net_pnl)}">₹${r.net_pnl}</td>
+      <td title="${(r.mtm_peak_time || '').slice(11)}">${r.mtm_peak !== undefined && r.mtm_peak !== '' ? '₹' + r.mtm_peak : '—'}</td>
+      <td title="${(r.mtm_low_time || '').slice(11)}">${r.mtm_low !== undefined && r.mtm_low !== '' ? '₹' + r.mtm_low : '—'}</td>
+      <td>${r.fill_vs_model_points || '—'}</td></tr>`).join('');
 }
 
 function renderEvents(ev) {
@@ -176,6 +195,7 @@ function renderEvents(ev) {
   }).join('') || '<div class="muted">No events today.</div>';
 }
 
+const cssv = (n) => getComputedStyle(document.documentElement).getPropertyValue(n).trim();
 const COLORS = ['#29b6f6', '#ffb300', '#ab47bc', '#26a69a', '#ef5350', '#8d6e63'];
 const rupee = v => (v === null || v === undefined) ? '—' : '₹' + Math.round(v).toLocaleString('en-IN');
 
@@ -187,11 +207,12 @@ function renderReport(r) {
     return;
   }
   document.getElementById('repPeriod').textContent = `${r.first_day} → ${r.last_day}`;
-  stats.innerHTML = '<tr><th>Strategy</th><th>Days</th><th>Net P&amp;L</th><th>Avg/day</th><th>Win %</th><th>Best</th><th>Worst</th><th>Max DD</th><th>Charges</th><th>Fill − model</th></tr>' +
+  stats.innerHTML = '<tr><th>Strategy</th><th>Days</th><th>Net P&amp;L</th><th>Avg/day</th><th>Win %</th><th>Best day</th><th>Worst day</th><th>Max DD</th><th>Charges</th><th title="Average of (peak MTM − final P&amp;L) on days where the peak was recorded">Avg given back</th><th>Fill − model</th></tr>' +
     r.stats.map(s => `<tr style="${s.strategy === 'ALL STRATEGIES' ? 'font-weight:700' : ''}"><td>${s.strategy}</td><td>${s.days}</td>
       <td class="${cls(s.net_pnl)}">${rupee(s.net_pnl)}</td><td class="${cls(s.avg_per_day)}">${rupee(s.avg_per_day)}</td>
       <td>${s.win_rate_pct}%</td><td class="up">${rupee(s.best_day)}</td><td class="down">${rupee(s.worst_day)}</td>
-      <td class="down">${rupee(s.max_drawdown)}</td><td>${rupee(s.charges)}</td><td>${s.avg_fill_vs_model_pts ?? '—'}</td></tr>`).join('');
+      <td class="down">${rupee(s.max_drawdown)}</td><td>${rupee(s.charges)}</td>
+      <td title="${s.days_with_peak || 0} day(s) with a recorded peak">${rupee(s.avg_giveback)}</td><td>${s.avg_fill_vs_model_pts ?? '—'}</td></tr>`).join('');
   // cumulative chart
   const series = Object.entries(r.cumulative_by_strategy);
   const all = series.flatMap(([, pts]) => pts.map(p => p.cum)).concat([0]);
@@ -199,17 +220,17 @@ function renderReport(r) {
   const n = Math.max(...series.map(([, p]) => p.length));
   const x = i => pad + (n <= 1 ? (W - 2 * pad) / 2 : i * (W - 2 * pad) / (n - 1));
   const y = v => Hh - pad - (hi === lo ? 0.5 : (v - lo) / (hi - lo)) * (Hh - 2 * pad);
-  let html = `<line x1="${pad}" x2="${W - pad}" y1="${y(0)}" y2="${y(0)}" stroke="#8a99ad" stroke-dasharray="4 4" stroke-width="1"/>`;
-  html += `<text x="4" y="${y(0) - 4}" fill="#8a99ad" font-size="10">₹0</text>`;
+  let html = `<line x1="${pad}" x2="${W - pad}" y1="${y(0)}" y2="${y(0)}" stroke="${cssv('--muted')}" stroke-dasharray="4 4" stroke-width="1"/>`;
+  html += `<text x="4" y="${y(0) - 4}" fill="${cssv('--muted')}" font-size="10">₹0</text>`;
   series.forEach(([name, pts], si) => {
-    const color = name === 'ALL' ? '#00e676' : COLORS[si % COLORS.length];
+    const color = name === 'ALL' ? cssv('--green') : COLORS[si % COLORS.length];
     const path = pts.map((p, i) => `${x(i)},${y(p.cum)}`).join(' ');
     html += `<polyline points="${path}" fill="none" stroke="${color}" stroke-width="${name === 'ALL' ? 3 : 1.5}"/>`;
     pts.forEach((p, i) => html += `<circle cx="${x(i)}" cy="${y(p.cum)}" r="${name === 'ALL' ? 3.5 : 2.5}" fill="${color}"><title>${name} ${p.date}: ${rupee(p.cum)}</title></circle>`);
   });
   svg.innerHTML = html;
   document.getElementById('repLegend').innerHTML = series.map(([name], si) =>
-    `<span style="color:${name === 'ALL' ? '#00e676' : COLORS[si % COLORS.length]}">■ ${name === 'ALL' ? 'ALL (cumulative)' : name}</span>`).join(' &nbsp; ');
+    `<span style="color:${name === 'ALL' ? cssv('--green') : COLORS[si % COLORS.length]}">■ ${name === 'ALL' ? 'ALL (cumulative)' : name}</span>`).join(' &nbsp; ');
   // daily table
   const cols = r.strategies;
   daily.innerHTML = '<tr><th>Date</th>' + cols.map(c => `<th>${c}</th>`).join('') + '<th>Day total</th><th>Cumulative</th></tr>' +

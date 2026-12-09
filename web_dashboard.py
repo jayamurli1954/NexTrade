@@ -70,6 +70,7 @@ from trading_app.paper_day_risk_policy import (
     save_policy,
 )
 from trading_app.opportunity_engine import OpportunityEngine, TradeOpportunity
+from trading_app import external_scan
 from trading_app.opportunity_scanner import (
     start_opportunity_scanner,
     get_cached_signals,
@@ -854,7 +855,7 @@ def _evaluate_paper_auto_exits() -> Dict[str, Any]:
 
 
 def _paper_monitor_then_square_off(now: Optional[datetime] = None) -> Dict[str, Any]:
-    """Worker tick: day/SL/TP exits first, then 15:15 MIS square-off."""
+    """Worker tick: day/SL/TP exits first, then the intraday MIS square-off."""
     auto = _evaluate_paper_auto_exits()
     so = _square_off_due_paper_positions(now)
     return {
@@ -897,7 +898,7 @@ def _mark_price_for_square_off(pos: Dict[str, Any], live_map: Optional[Dict[str,
 
 def _square_off_due_paper_positions(now: Optional[datetime] = None) -> Dict[str, Any]:
     """
-    Angel One MIS parity: force-close INTRADAY/SCALPING paper positions at/after 15:15 IST
+    Angel One MIS parity: force-close INTRADAY/SCALPING paper positions at/after paper_scheduler.INTRADAY_SQUARE_OFF IST
     (and any overnight leftovers that remained OPEN).
     """
     now = now or now_ist()
@@ -906,7 +907,7 @@ def _square_off_due_paper_positions(now: Optional[datetime] = None) -> Dict[str,
         if p.get("position_id") and paper_scheduler.position_needs_intraday_square_off(p, now)
     ]
     if not due:
-        return {"closed_count": 0, "closed": [], "errors": [], "reason": "AUTO_SQUARE_OFF_15:15"}
+        return {"closed_count": 0, "closed": [], "errors": [], "reason": paper_scheduler.SQUARE_OFF_REASON}
 
     symbols = [str(p.get("symbol") or "").upper() for p in due if p.get("symbol")]
     live_map: Dict[str, Dict[str, Any]] = {}
@@ -923,13 +924,14 @@ def _square_off_due_paper_positions(now: Optional[datetime] = None) -> Dict[str,
         ok, msg, closed_pos = _close_paper_position(
             pid,
             exit_ltp=exit_px,
-            reason="AUTO_SQUARE_OFF_15:15",
+            reason=paper_scheduler.SQUARE_OFF_REASON,
             autosave_log=False,
         )
         if ok:
             closed.append(closed_pos)
             logger.warning(
-                "AUTO SQUARE-OFF 15:15: closed %s (%s) @ ₹%.2f — %s",
+                "AUTO SQUARE-OFF %s: closed %s (%s) @ ₹%.2f — %s",
+                paper_scheduler.INTRADAY_SQUARE_OFF.strftime("%H:%M"),
                 pos.get("symbol"),
                 pid,
                 exit_px,
@@ -943,7 +945,7 @@ def _square_off_due_paper_positions(now: Optional[datetime] = None) -> Dict[str,
         "closed_count": len(closed),
         "closed": closed,
         "errors": errors,
-        "reason": "AUTO_SQUARE_OFF_15:15",
+        "reason": paper_scheduler.SQUARE_OFF_REASON,
     }
 
 
@@ -1389,7 +1391,7 @@ _refresh_paper_day_halt_calendar()  # IST day PnL → 0 + clear stale day halt o
 # Phase 7K Managers
 strategy_registry = StrategyRegistry()
 regime_engine = RegimeRecommendationEngine(strategy_registry)
-mandate_manager = DailyMandateManager()
+mandate_manager = DailyMandateManager(state_path=os.path.join(_WORKSPACE_DIR, "storage", "mandate", "today.json"))
 paper_observation_logger = PaperObservationLogger()
 PAPER_FILL_MAX_AGE_SEC = 15.0
 
@@ -1511,7 +1513,7 @@ def fill_paper_trade_plan(plan: TradePlan) -> Dict[str, Any]:
         return {
             "success": False,
             "error": (
-                "INTRADAY/SCALPING paper entries blocked after 03:15 PM IST "
+                f"INTRADAY/SCALPING paper entries blocked after {paper_scheduler.INTRADAY_SQUARE_OFF.strftime('%I:%M %p')} IST "
                 "(Angel One MIS square-off cutoff)."
             ),
             "square_off_cutoff": True,
@@ -1721,6 +1723,7 @@ def fill_paper_trade_plan(plan: TradePlan) -> Dict[str, Any]:
             f"for {plan.symbol}. Position is OPEN in Paper Simulator."
         ),
         "position": new_position,
+        "trade_id": trade_id,
         "fill_integrity": integrity,
         "fill_price_source": fill_source,
         "age_sec": age_sec,
@@ -1779,6 +1782,44 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
         if path in ("/terminal", "/terminal.html"):
             self._set_html_headers()
             self.wfile.write(render_terminal_html().encode("utf-8"))
+            return
+
+        # Trade audit page: equity paper, options paper and ORB backtest trades (read-only)
+        if path in ("/audit", "/audit.html"):
+            from trading_app import trade_audit
+
+            self._set_html_headers()
+            self.wfile.write(trade_audit.render_page().encode("utf-8"))
+            return
+
+        if path == "/api/trade_audit":
+            from trading_app import trade_audit
+            import gzip as _gzip
+
+            src = (parse_qs(parsed.query).get("source") or ["equity"])[0]
+            try:
+                body = json.dumps(trade_audit.load(src), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                code = 200
+            except ValueError as exc:
+                body, code = json.dumps({"error": str(exc)}).encode("utf-8"), 400
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            if "gzip" in (self.headers.get("Accept-Encoding") or "") and len(body) > 2048:
+                body = _gzip.compress(body, 5)
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if path == "/api/trade_audit/bars":
+            from trading_app import trade_audit
+
+            q = parse_qs(parsed.query)
+            self._set_json_headers(200)
+            out = trade_audit.day_bars((q.get("symbol") or [""])[0], (q.get("date") or [""])[0])
+            self.wfile.write(json.dumps(out).encode("utf-8"))
             return
 
         # OPT-PAPER: options paper lane page + status (paper only, no broker orders)
@@ -1852,7 +1893,9 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
             self._set_json_headers(200)
             self.wfile.write(json.dumps({
                 "success": True,
-                "orders": paper_scheduler.list_orders(include_done=True),
+                "orders": paper_scheduler.attach_outcomes(
+                    paper_scheduler.list_orders(include_done=True), list(EXECUTED_TRADES_LOG)
+                ),
                 "preset_slots": list(paper_scheduler.PRESET_START_SLOTS),
                 "arming_note": "Arm from 09:00 IST; fills at selected start with Angel WS LTP.",
             }).encode("utf-8"))
@@ -1984,6 +2027,14 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
                 "message": message,
             }
             self.wfile.write(json.dumps(payload).encode("utf-8"))
+            return
+
+        if path == "/api/external_scan":
+            self._set_json_headers(200)
+            day = (parse_qs(parsed.query).get("date") or [None])[0]
+            if day and not re.fullmatch(r"\d{4}-\d{2}-\d{2}", day):
+                day = None
+            self.wfile.write(json.dumps(external_scan.load_result(day)).encode("utf-8"))
             return
 
         if path == "/api/opportunities/rescan":
@@ -2149,6 +2200,11 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
         global PAPER_DAY_HALTED, PAPER_DAY_HALT_REASON, PAPER_DAY_HALT_DATE
         parsed = urlparse(self.path)
         path = parsed.path
+
+        if path == "/api/external_scan/run":
+            self._set_json_headers(200)
+            self.wfile.write(json.dumps(external_scan.request_run()).encode("utf-8"))
+            return
 
         # OPT-PAPER: start / stop / toggle strategies (paper only, no broker orders)
         if path in ("/api/options_paper/start", "/api/options_paper/stop", "/api/options_paper/config"):
@@ -2431,7 +2487,9 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
             self._set_json_headers(200)
             self.wfile.write(json.dumps({
                 "success": True,
-                "orders": paper_scheduler.list_orders(include_done=True),
+                "orders": paper_scheduler.attach_outcomes(
+                    paper_scheduler.list_orders(include_done=True), list(EXECUTED_TRADES_LOG)
+                ),
                 "preset_slots": list(paper_scheduler.PRESET_START_SLOTS),
             }).encode("utf-8"))
             return
@@ -2703,7 +2761,7 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
                     "max_concurrent_positions": PAPER_MAX_OPEN_SCRIPS,
                     "trading_window": "09:30 AM - 02:45 PM IST",
                     "protection": "Stop Loss + Trailing SL + Auto Target",
-                    "force_market_close_exit": "Enabled (03:15 PM IST)"
+                    "force_market_close_exit": "Enabled (03:20 PM IST)"
                 }
             }
 
@@ -2810,7 +2868,7 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
                     f"Stop Loss + Trailing SL + Auto Target + Day PnL flatten "
                     f"(+₹{_lim.profit_target_inr:,.0f} / −₹{_lim.loss_limit_inr:,.0f} gross)"
                 ),
-                "force_market_close_exit": "Enabled (03:15 PM IST)",
+                "force_market_close_exit": "Enabled (03:20 PM IST)",
                 "day_profit_target": f"+₹{_lim.profit_target_inr:,.0f}",
                 "day_loss_limit_flatten": f"−₹{_lim.loss_limit_inr:,.0f}",
                 "day_net_profit_if_target_inr": _proj.get("net_profit_if_target_hit_inr"),
@@ -3284,8 +3342,50 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>NexTrade — 15-Minute Cockpit & Autonomous Trading System</title>
     <link href="https://fonts.googleapis.com/css2?family=Outfit:wght@300;400;600;700&display=swap" rel="stylesheet">
+    <script>
+(function () {
+  // One theme for the dashboard and every embedded page (same origin, same key).
+  try { if (localStorage.getItem('nextradeTheme') === 'dark') document.documentElement.classList.add('dark'); } catch (e) {}
+  window.addEventListener('storage', function (e) {
+    if (e.key === 'nextradeTheme') document.documentElement.classList.toggle('dark', e.newValue === 'dark');
+  });
+})();
+</script>
     <style>
         :root {
+            /* Cool light (default) */
+            --bg-primary: #f4f6fb;
+            --bg-card: #ffffff;
+            --bg-card-hover: #eef2f8;
+            --accent-green: #15803d;
+            --accent-blue: #2563eb;
+            --accent-amber: #b45309;
+            --accent-red: #b91c1c;
+            --text-main: #111827;
+            --text-muted: #6b7280;
+            --border-color: #e3e7ef;
+            --text-strong: #0f172a;
+            --text-soft: #374151;
+            --muted-2: #6b7280;
+            --muted-3: #6b7280;
+            --c-green: #15803d;
+            --c-red: #b91c1c;
+            --c-amber: #b45309;
+            --c-blue: #1d4ed8;
+            --c-indigo: #4338ca;
+            --c-purple: #7e22ce;
+            --input-bg: #ffffff;
+            --surface-sunken: #f8fafc;
+            --overlay: rgba(15, 23, 42, 0.025);
+            --overlay-strong: rgba(15, 23, 42, 0.06);
+            --line-strong: #cbd5e1;
+            --shadow-card: 0 1px 2px rgba(16, 24, 40, 0.05);
+            --logo-bg: linear-gradient(135deg, #2563eb, #0ea5e9);
+            --logo-fg: #ffffff;
+            color-scheme: light;
+        }
+        html.dark {
+            /* Original dark palette */
             --bg-primary: #0a0e17;
             --bg-card: #131927;
             --bg-card-hover: #1c2438;
@@ -3296,34 +3396,55 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             --text-main: #f0f4f8;
             --text-muted: #8a99ad;
             --border-color: #232d42;
+            --text-strong: #ffffff;
+            --text-soft: #cbd5e1;
+            --muted-2: #94a3b8;
+            --muted-3: #64748b;
+            --c-green: #4ade80;
+            --c-red: #f87171;
+            --c-amber: #fbbf24;
+            --c-blue: #60a5fa;
+            --c-indigo: #a5b4fc;
+            --c-purple: #ce93d8;
+            --input-bg: #0e1422;
+            --surface-sunken: rgba(0, 0, 0, 0.25);
+            --overlay: rgba(255, 255, 255, 0.03);
+            --overlay-strong: rgba(255, 255, 255, 0.08);
+            --line-strong: #334155;
+            --shadow-card: none;
+            --logo-bg: linear-gradient(135deg, #00e676, #0288d1);
+            --logo-fg: #000000;
+            color-scheme: dark;
         }
         * { box-sizing: border-box; margin: 0; padding: 0; font-family: 'Outfit', sans-serif; }
         body { background: var(--bg-primary); color: var(--text-main); padding: 20px; min-height: 100vh; }
         
         .top-bar { display: flex; justify-content: space-between; align-items: center; padding-bottom: 16px; margin-bottom: 20px; border-bottom: 1px solid var(--border-color); }
         .logo-title { display: flex; align-items: center; gap: 12px; }
-        .logo-badge { background: linear-gradient(135deg, #00e676, #0288d1); color: #000; font-weight: 700; padding: 6px 14px; border-radius: 8px; font-size: 14px; }
-        .title { font-size: 22px; font-weight: 700; color: #fff; }
+        .logo-badge { background: var(--logo-bg); color: var(--logo-fg); font-weight: 700; padding: 6px 14px; border-radius: 8px; font-size: 14px; }
+        .title { font-size: 22px; font-weight: 700; color: var(--text-strong); }
 
+        .theme-btn { background: var(--bg-card); color: var(--text-main); border: 1px solid var(--border-color); border-radius: 8px; padding: 5px 11px; font-size: 12px; font-weight: 600; cursor: pointer; }
+        .theme-btn:hover { border-color: var(--accent-blue); }
         .nav-tabs { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 12px; margin-bottom: 20px; border-bottom: 1px solid var(--border-color); }
         .tab-btn { background: transparent; color: var(--text-muted); border: 1px solid transparent; padding: 10px 16px; border-radius: 10px; font-weight: 600; font-size: 13px; cursor: pointer; white-space: nowrap; transition: all 0.2s; }
-        .tab-btn:hover { background: var(--bg-card-hover); color: #fff; }
+        .tab-btn:hover { background: var(--bg-card-hover); color: var(--text-strong); }
         .tab-btn.active { background: var(--bg-card); color: var(--accent-green); border-color: var(--accent-green); }
 
         .tab-content { display: none; }
         .tab-content.active { display: block; }
 
         .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 20px; }
-        .card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 16px; padding: 20px; position: relative; }
+        .card { background: var(--bg-card); border: 1px solid var(--border-color); border-radius: 16px; padding: 20px; position: relative; box-shadow: var(--shadow-card); }
         .card-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; }
-        .card-title { font-size: 15px; font-weight: 600; color: #b0bec5; display: flex; align-items: center; gap: 8px; }
+        .card-title { font-size: 15px; font-weight: 600; color: var(--text-soft); display: flex; align-items: center; gap: 8px; }
 
         .badge { padding: 4px 10px; border-radius: 6px; font-size: 12px; font-weight: 600; }
         .badge-green { background: rgba(0, 230, 118, 0.15); color: var(--accent-green); border: 1px solid var(--accent-green); }
         .badge-amber { background: rgba(255, 179, 0, 0.15); color: var(--accent-amber); border: 1px solid var(--accent-amber); }
         .badge-red { background: rgba(255, 82, 82, 0.15); color: var(--accent-red); border: 1px solid var(--accent-red); }
 
-        .metric-big { font-size: 26px; font-weight: 700; color: #fff; margin: 6px 0; }
+        .metric-big { font-size: 26px; font-weight: 700; color: var(--text-strong); margin: 6px 0; }
         .sub-text { font-size: 13px; color: var(--text-muted); }
         .index-strip {
             display: grid;
@@ -3338,13 +3459,13 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
         }
         .index-chip {
             min-width: 0; padding: 8px 10px;
-            background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08);
+            background: var(--overlay); border: 1px solid var(--overlay-strong);
             border-radius: 8px;
         }
         .index-chip .idx-name { font-size: 10px; color: var(--text-muted); letter-spacing: 0.3px; text-transform: uppercase; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .index-chip .idx-ltp { font-size: 14px; font-weight: 700; color: #fff; margin: 2px 0 1px; }
+        .index-chip .idx-ltp { font-size: 14px; font-weight: 700; color: var(--text-strong); margin: 2px 0 1px; }
         .index-chip .idx-chg { font-size: 11px; font-weight: 600; }
-        .index-chip .idx-exch { font-size: 9px; color: #64748b; }
+        .index-chip .idx-exch { font-size: 9px; color: var(--muted-3); }
 
         .btn { background: linear-gradient(135deg, #1976d2, #0288d1); color: #fff; border: none; padding: 12px 20px; border-radius: 10px; font-weight: 700; font-size: 14px; cursor: pointer; transition: opacity 0.2s; }
         .btn:hover { opacity: 0.9; }
@@ -3355,15 +3476,15 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
 
         .input-group { margin-bottom: 12px; }
         .input-group label { display: block; font-size: 12px; color: var(--text-muted); margin-bottom: 4px; }
-        .input-group input, .input-group select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); background: #0e1422; color: #fff; font-size: 13px; }
+        .input-group input, .input-group select { width: 100%; padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--input-bg); color: var(--text-strong); font-size: 13px; }
 
         .table { width: 100%; border-collapse: collapse; margin-top: 10px; font-size: 13px; }
         .table th, .table td { padding: 10px; text-align: left; border-bottom: 1px solid var(--border-color); }
         .table th { color: var(--text-muted); font-weight: 600; }
 
-        .modal-box { background: rgba(0,0,0,0.3); border: 1px solid var(--border-color); border-radius: 10px; padding: 14px; font-size: 13px; margin-top: 12px; color: #cfd8dc; }
-        .opp-card { background: rgba(255,255,255,0.02); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
-        .bullet-list { margin-left: 18px; margin-top: 8px; font-size: 13px; color: #b0bec5; }
+        .modal-box { background: var(--surface-sunken); border: 1px solid var(--border-color); border-radius: 10px; padding: 14px; font-size: 13px; margin-top: 12px; color: var(--text-soft); }
+        .opp-card { background: var(--overlay); border: 1px solid var(--border-color); border-radius: 12px; padding: 16px; margin-bottom: 16px; }
+        .bullet-list { margin-left: 18px; margin-top: 8px; font-size: 13px; color: var(--text-soft); }
         .hash-code { font-family: monospace; color: var(--accent-blue); font-size: 12px; }
     </style>
 </head>
@@ -3380,8 +3501,9 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             <span class="badge badge-amber" id="broker-status-badge">Angel One: connecting…</span>
             <span class="badge" style="background: rgba(41, 182, 246, 0.15); color: var(--accent-blue); border: 1px solid var(--accent-blue);">TRADING MODE: 🟢 PAPER SANDBOX</span>
             <span class="badge badge-amber" id="market-status-badge">🔴 MARKET CLOSED · loading…</span>
-            <span class="badge" id="ist-clock-badge" style="background: rgba(156, 39, 176, 0.15); color: #ce93d8; border: 1px solid #9c27b0;">🕐 IST: loading…</span>
+            <span class="badge" id="ist-clock-badge" style="background: rgba(156, 39, 176, 0.15); color: var(--c-purple); border: 1px solid #9c27b0;">🕐 IST: loading…</span>
             <span class="badge badge-green">INR (₹)</span>
+            <button class="theme-btn" id="theme-toggle" onclick="toggleTheme()" title="Switch light / dark">🌙 Dark</button>
         </div>
     </div>
 
@@ -3391,7 +3513,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
         <button class="tab-btn" onclick="showTab(event, 'tab-dashboard')">🏠 Dashboard & Capital</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-opportunities')">🔎 Opportunities ("Why Trade?")</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-ticket')">🎟️ Trade Ticket & Plan</button>
-        <a class="tab-btn" href="/terminal" style="text-decoration:none;">Paper Terminal</a>
+        <button class="tab-btn" onclick="showTab(event, 'tab-terminal')" id="btn-tab-terminal">🖥️ Paper Terminal</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-options')" id="btn-tab-options">📊 Options Paper</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-paper')" id="btn-tab-paper">🧪 Paper Simulator (4 Modes)</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-positions')" id="btn-tab-positions">📈 Live Positions & Protection</button>
@@ -3400,6 +3522,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
         <button class="tab-btn" onclick="showTab(event, 'tab-journal')" id="btn-tab-journal">📜 History & Journal (7J)</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-premarket')">🌅 Pre-Market Brief</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-settings')">⚙️ Settings</button>
+        <button class="tab-btn" onclick="showTab(event, 'tab-audit')" id="btn-tab-audit">🧾 Trade Audit</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-control')" style="margin-left: auto; color: var(--accent-amber);">🛡️ Control Plane & Invariants</button>
     </div>
 
@@ -3409,7 +3532,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
         <div id="mandate-status-banner" style="background: rgba(0, 230, 118, 0.1); border: 1px solid var(--accent-green); border-radius: 12px; padding: 14px; margin-bottom: 20px; display: none; justify-content: space-between; align-items: center;">
             <div>
                 <strong style="color: var(--accent-green); font-size: 15px;">🟢 NEXTRADE IS MANAGING TODAY'S APPROVED TRADING PLAN</strong>
-                <div style="font-size: 13px; color: #b0bec5; margin-top: 2px;">Autonomous trading is active within your pre-approved capital and risk limits. You may close the browser.</div>
+                <div style="font-size: 13px; color: var(--text-soft); margin-top: 2px;">Autonomous trading is active within your pre-approved capital and risk limits. You may close the browser.</div>
             </div>
             <div style="display: flex; gap: 8px;">
                 <button class="btn btn-amber btn-sm" onclick="pauseMandate()">⏸ Pause New Entries</button>
@@ -3434,7 +3557,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             <div class="card">
                 <div class="card-header"><span class="card-title">🤖 Strategy of the Day</span><span class="badge badge-amber" id="cockpit-score">Suitability: —</span></div>
                 <div class="metric-big" style="color:var(--accent-green);" id="cockpit-strategy-name">Loading…</div>
-                <div class="sub-text" style="color:#cfd8dc;" id="cockpit-strategy-desc">Refreshing from live index data…</div>
+                <div class="sub-text" style="color:var(--text-soft);" id="cockpit-strategy-desc">Refreshing from live index data…</div>
                 
                 <div style="margin-top: 10px; font-size: 12px; color: var(--text-muted);">
                     <strong>Why Today?</strong>
@@ -3450,14 +3573,14 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                 
                 <table class="table" style="margin-bottom:12px;">
                     <tbody>
-                        <tr><td>Capital to Deploy</td><td><strong style="color:#fff;" id="m-cap">₹5,00,000.00</strong></td></tr>
-                        <tr><td>Per Scrip (5 ×)</td><td><strong style="color:#fff;" id="m-per-scrip">₹1,00,000.00</strong></td></tr>
+                        <tr><td>Capital to Deploy</td><td><strong style="color:var(--text-strong);" id="m-cap">₹5,00,000.00</strong></td></tr>
+                        <tr><td>Per Scrip (5 ×)</td><td><strong style="color:var(--text-strong);" id="m-per-scrip">₹1,00,000.00</strong></td></tr>
                         <tr><td>Maximum Risk Limit</td><td><strong style="color:var(--accent-red);" id="m-risk">₹2,000.00</strong></td></tr>
                         <tr><td>Daily Loss Limit Stop</td><td><strong style="color:var(--accent-amber);" id="m-loss">₹2,500.00</strong></td></tr>
                         <tr><td>Max Trades Allowed</td><td><strong id="m-trades">3 Trades</strong></td></tr>
                         <tr><td>Max Concurrent Positions</td><td><strong id="m-pos">2 Positions</strong></td></tr>
                         <tr><td>Trading Window</td><td><strong id="m-window">09:30 AM - 02:45 PM IST</strong></td></tr>
-                        <tr><td>Force Market Close Exit</td><td><strong style="color:var(--accent-green);">Enabled (03:15 PM IST)</strong></td></tr>
+                        <tr><td>Force Market Close Exit</td><td><strong style="color:var(--accent-green);">Enabled (03:20 PM IST)</strong></td></tr>
                     </tbody>
                 </table>
 
@@ -3475,7 +3598,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             <div class="sub-text" style="margin-bottom:10px;color:var(--accent-amber);">
                 Illustrative schedule only. Rows below are not wired to real mandate/regime events.
             </div>
-            <div class="modal-box" style="background: rgba(0,0,0,0.2);">
+            <div class="modal-box" style="background: var(--surface-sunken);">
                 <table class="table">
                     <thead><tr><th>Time (IST)</th><th>Phase Event</th><th>Details & Audit Trace</th><th>Status</th></tr></thead>
                     <tbody>
@@ -3485,7 +3608,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                         <tr><td>09:30 AM</td><td>Engine Activation</td><td>[DEMO] Window open placeholder</td><td><span class="badge badge-amber">DEMO</span></td></tr>
                         <tr><td>09:42 AM</td><td>Opportunity Scanning</td><td>[DEMO] Scan status placeholder</td><td><span class="badge badge-amber">DEMO</span></td></tr>
                         <tr><td>02:45 PM</td><td>Trading Window Close</td><td>[DEMO] Scheduled window close</td><td><span class="badge badge-amber">DEMO</span></td></tr>
-                        <tr><td>03:15 PM</td><td>Force Market Exit</td><td>[DEMO] Scheduled force exit</td><td><span class="badge badge-amber">DEMO</span></td></tr>
+                        <tr><td>03:20 PM</td><td>Force Market Exit</td><td>[DEMO] Scheduled force exit</td><td><span class="badge badge-amber">DEMO</span></td></tr>
                         <tr><td>03:30 PM</td><td>EOD Reconciliation</td><td>[DEMO] Scheduled EOD reconciliation</td><td><span class="badge badge-amber">DEMO</span></td></tr>
                     </tbody>
                 </table>
@@ -3524,7 +3647,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             <div class="card">
                 <div class="card-header"><span class="card-title">💰 Dynamic Capital Summary</span><span class="badge badge-green">LIVE DYNAMIC</span></div>
                 <div class="metric-big" id="dash-capital">₹10,00,000.00</div>
-                <div class="sub-text" style="margin-bottom:12px;">Deployable: <strong style="color:#fff;" id="dash-deployable">₹5,00,000.00</strong> · Available: <strong style="color:#fff;" id="dash-cash">₹5,00,000.00</strong> · Utilized: <span id="dash-margin">₹0.00</span></div>
+                <div class="sub-text" style="margin-bottom:12px;">Deployable: <strong style="color:var(--text-strong);" id="dash-deployable">₹5,00,000.00</strong> · Available: <strong style="color:var(--text-strong);" id="dash-cash">₹5,00,000.00</strong> · Utilized: <span id="dash-margin">₹0.00</span></div>
                 <div class="sub-text" style="margin-bottom:12px;">Displayed capital = ledger base (₹10L ± ₹10k) + <strong>today's closed net after charges</strong> + <strong>live open P&amp;L</strong>. Overall P&amp;L is journal-only and is not added. Charges include brokerage, STT, GST, stamp, exchange &amp; SEBI (no assumed slippage).</div>
                 <div style="display:flex; gap:8px;">
                     <button class="btn btn-green btn-sm" style="flex:1;" onclick="updateCapital('add', 10000)">+ ₹10,000 Capital</button>
@@ -3573,20 +3696,21 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
     <!-- TAB 2: OPPORTUNITIES -->
     <div id="tab-opportunities" class="tab-content">
         <div id="opp-container">Loading trade opportunities...</div>
+        <div id="ext-scan-container" style="margin-top:18px;"></div>
     </div>
 
     <style>
         #opp-table { width: 100%; border-collapse: collapse; margin-top: 6px; }
-        #opp-table thead th { background: rgba(255,255,255,0.07); color: #aab4c8; font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; padding: 10px 12px; text-align: left; border-bottom: 1px solid rgba(255,255,255,0.1); white-space: nowrap; }
-        #opp-table tbody tr.opp-main-row { background: rgba(255,255,255,0.03); transition: background 0.2s; cursor: pointer; }
-        #opp-table tbody tr.opp-main-row:hover { background: rgba(255,255,255,0.07); }
-        #opp-table tbody td { padding: 11px 12px; font-size: 13px; border-bottom: 1px solid rgba(255,255,255,0.05); vertical-align: middle; }
-        #opp-table tbody tr.opp-detail-row td { padding: 12px 16px; background: rgba(0,0,0,0.25); border-bottom: 2px solid rgba(255,255,255,0.08); }
+        #opp-table thead th { background: var(--overlay-strong); color: var(--text-soft); font-size: 11px; text-transform: uppercase; letter-spacing: 0.5px; padding: 10px 12px; text-align: left; border-bottom: 1px solid var(--overlay-strong); white-space: nowrap; }
+        #opp-table tbody tr.opp-main-row { background: var(--overlay); transition: background 0.2s; cursor: pointer; }
+        #opp-table tbody tr.opp-main-row:hover { background: var(--overlay-strong); }
+        #opp-table tbody td { padding: 11px 12px; font-size: 13px; border-bottom: 1px solid var(--overlay); vertical-align: middle; }
+        #opp-table tbody tr.opp-detail-row td { padding: 12px 16px; background: var(--surface-sunken); border-bottom: 2px solid var(--overlay-strong); }
         .opp-detail-row { display: none; }
         .opp-detail-row.open { display: table-row !important; }
-        .sig-bar { display: inline-block; background: linear-gradient(90deg, #22c55e, #16a34a); border-radius: 10px; padding: 2px 10px; font-size: 12px; font-weight: 700; color: #fff; }
-        .sig-bar.med { background: linear-gradient(90deg, #f59e0b, #d97706); }
-        .sig-bar.low { background: linear-gradient(90deg, #ef4444, #b91c1c); }
+        .sig-bar { display: inline-block; background: linear-gradient(90deg, var(--c-green), #16a34a); border-radius: 10px; padding: 2px 10px; font-size: 12px; font-weight: 700; color: #fff; }
+        .sig-bar.med { background: linear-gradient(90deg, var(--c-amber), #d97706); }
+        .sig-bar.low { background: linear-gradient(90deg, var(--c-red), #b91c1c); }
         .opp-scan-progress {
             margin: 10px 0 4px 0; padding: 12px 14px;
             background: rgba(30, 136, 229, 0.08); border: 1px solid rgba(30, 136, 229, 0.35);
@@ -3594,21 +3718,21 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
         }
         .opp-scan-progress .opp-scan-label {
             display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap;
-            font-size: 12px; color: #cbd5e1; margin-bottom: 8px;
+            font-size: 12px; color: var(--text-soft); margin-bottom: 8px;
         }
         .opp-scan-progress .opp-scan-track {
-            height: 10px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden;
+            height: 10px; background: var(--overlay-strong); border-radius: 999px; overflow: hidden;
         }
         .opp-scan-progress .opp-scan-fill {
             height: 100%; width: 0%;
-            background: linear-gradient(90deg, #1e88e5, #42a5f5, #00e676);
+            background: linear-gradient(90deg, #1e88e5, var(--c-blue), var(--accent-green));
             border-radius: 999px; transition: width 0.35s ease;
         }
         .opp-scan-progress .opp-scan-sub {
-            margin-top: 6px; font-size: 11px; color: #94a3b8;
+            margin-top: 6px; font-size: 11px; color: var(--muted-2);
         }
-        .opp-style-badge { font-size: 11px; padding: 2px 8px; border-radius: 8px; background: rgba(99,102,241,0.25); color: #a5b4fc; border: 1px solid rgba(99,102,241,0.4); }
-        .opp-chevron { font-size: 11px; margin-left: 6px; color: #64748b; transition: transform 0.2s; }
+        .opp-style-badge { font-size: 11px; padding: 2px 8px; border-radius: 8px; background: rgba(99,102,241,0.25); color: var(--c-indigo); border: 1px solid rgba(99,102,241,0.4); }
+        .opp-chevron { font-size: 11px; margin-left: 6px; color: var(--muted-3); transition: transform 0.2s; }
         .opp-main-row.open .opp-chevron { transform: rotate(180deg); }
     </style>
 
@@ -3755,7 +3879,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                 <span class="card-title">📋 Active Paper Positions & Simulation Log</span>
                 <button class="btn btn-red" style="padding:8px 14px;" onclick="killAllPaperTrades()">🛑 Kill All Open Paper Trades</button>
             </div>
-            <div id="paper-summary-bar" style="display:flex; gap:18px; flex-wrap:wrap; padding:10px 4px 14px; font-size:13px; color:#cbd5e1;">
+            <div id="paper-summary-bar" style="display:flex; gap:18px; flex-wrap:wrap; padding:10px 4px 14px; font-size:13px; color:var(--text-soft);">
                 <span>Placed: <strong id="paper-cum-placed">₹0.00</strong></span>
                 <span>Open PnL: <strong id="paper-cum-pnl">+₹0.00</strong></span>
                 <span>PnL %: <strong id="paper-cum-pnl-pct">+0.00%</strong></span>
@@ -3766,7 +3890,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             <div class="sub-text" style="margin-top:10px;">
                 Per-trade SL/Target auto-exit is active. Day flatten uses your saved gross limits above
                 (default <strong>+₹1,500</strong> profit / <strong>−₹2,000</strong> loss) — then blocks new paper entries until next IST day.
-                INTRADAY/SCALPING also square-off at 03:15 PM IST (Angel MIS parity).
+                INTRADAY/SCALPING also square-off at 03:20 PM IST (Angel MIS parity).
             </div>
         </div>
 
@@ -3803,7 +3927,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             <div class="card-header"><span class="card-title">📈 Position Protection & Trailing Distance</span><span class="badge badge-green">PROTECTED</span></div>
             <div id="live-positions-container">
                 <div class="modal-box">
-                    <strong style="color:#fff;">RELIANCE — BUY 10 Qty @ ₹2,742.00</strong><br>
+                    <strong style="color:var(--text-strong);">RELIANCE — BUY 10 Qty @ ₹2,742.00</strong><br>
                     Current Price: <span style="color:var(--accent-green);">₹2,765.00 (+₹460.00 P&L)</span><br><br>
                     🎯 Target: ₹2,820.00 (Distance: ₹55.00)<br>
                     🛡️ Trailing SL: ₹2,745.00 (Protected Profit: +₹50.00)<br>
@@ -3881,7 +4005,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             </div>
 
             <div style="display: flex; gap: 10px; margin-bottom: 16px; flex-wrap: wrap; align-items: center;">
-                <input type="text" id="add-symbol-input" placeholder="Add or remove symbol (e.g. SBIN, TATAMOTORS)" style="flex: 1; min-width: 180px; padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); background: #0e1422; color: #fff; font-size: 13px;" onkeydown="if(event.key==='Enter'){event.preventDefault();addWatchlistSymbol();}">
+                <input type="text" id="add-symbol-input" placeholder="Add or remove symbol (e.g. SBIN, TATAMOTORS)" style="flex: 1; min-width: 180px; padding: 10px; border-radius: 8px; border: 1px solid var(--border-color); background: var(--input-bg); color: var(--text-strong); font-size: 13px;" onkeydown="if(event.key==='Enter'){event.preventDefault();addWatchlistSymbol();}">
                 <button class="btn btn-green" onclick="addWatchlistSymbol()" style="width: auto;">+ Add Stock</button>
                 <button class="btn btn-red" onclick="removeWatchlistSymbolFromInput()" style="width: auto;">Remove</button>
                 <button class="btn btn-sm" type="button" onclick="downloadWatchlist()" style="width: auto;">Download CSV</button>
@@ -3905,6 +4029,16 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
 
     <!-- TAB 8: JOURNAL (7J) -->
     <!-- OPT-PAPER: options paper lane page embedded as a tab (loaded on first open) -->
+    <div id="tab-terminal" class="tab-content">
+        <iframe id="terminal-frame" title="Paper Terminal" data-src="/terminal?embed=1"
+            style="width:100%; height:calc(100vh - 230px); min-height:760px; border:0; border-radius:10px; background:transparent;"></iframe>
+    </div>
+
+    <div id="tab-audit" class="tab-content">
+        <iframe id="audit-frame" title="Trade Audit" data-src="/audit?embed=1"
+            style="width:100%; height:calc(100vh - 230px); min-height:820px; border:0; border-radius:10px; background:transparent;"></iframe>
+    </div>
+
     <div id="tab-options" class="tab-content">
         <iframe id="options-frame" title="Options Paper" data-src="/options?embed=1"
             style="width:100%; height:calc(100vh - 230px); min-height:720px; border:0; border-radius:10px; background:transparent;"></iframe>
@@ -3997,7 +4131,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                 if (raw) {
                     const prev = JSON.parse(raw);
                     if (prev && prev.id && prev.id !== tabId && (now - Number(prev.ts || 0)) < 10000) {
-                        document.documentElement.innerHTML = '<body style="background:#0b1220;color:#e2e8f0;font-family:Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="max-width:520px;padding:28px;border:1px solid #334155;border-radius:12px;background:#111827;"><h2 style="margin:0 0 12px;color:#f87171;">Dashboard already open</h2><p style="line-height:1.5;color:#cbd5e1;">Another NexTrade browser tab is already using this dashboard. Running two tabs/servers causes duplicate Angel WebSocket connections and can get the feed declined.</p><p style="color:#94a3b8;font-size:13px;">Close the other tab (or stop the other python dashboard process), then reload this page.</p></div></body>';
+                        document.documentElement.innerHTML = '<body style="background:var(--surface-sunken);color:var(--text-soft);font-family:Segoe UI,sans-serif;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;"><div style="max-width:520px;padding:28px;border:1px solid var(--line-strong);border-radius:12px;background:var(--surface-sunken);"><h2 style="margin:0 0 12px;color:var(--c-red);">Dashboard already open</h2><p style="line-height:1.5;color:var(--text-soft);">Another NexTrade browser tab is already using this dashboard. Running two tabs/servers causes duplicate Angel WebSocket connections and can get the feed declined.</p><p style="color:var(--muted-2);font-size:13px;">Close the other tab (or stop the other python dashboard process), then reload this page.</p></div></body>';
                         return;
                     }
                 }
@@ -4029,11 +4163,32 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             if (tabId === 'tab-journal') fetchJournal();
             if (tabId === 'tab-paper' || tabId === 'tab-positions') fetchPositions();
             if (tabId === 'tab-premarket') fetchPremarket();
+            if (tabId === 'tab-terminal') {
+                const tf = document.getElementById('terminal-frame');
+                if (tf && !tf.getAttribute('src')) tf.setAttribute('src', tf.dataset.src);
+            }
+            if (tabId === 'tab-audit') {
+                const af = document.getElementById('audit-frame');
+                if (af && !af.getAttribute('src')) af.setAttribute('src', af.dataset.src);
+            }
             if (tabId === 'tab-options') {
                 const fr = document.getElementById('options-frame');
                 if (fr && !fr.getAttribute('src')) fr.setAttribute('src', fr.dataset.src);
             }
         }
+
+        function applyThemeButton() {
+            const b = document.getElementById('theme-toggle');
+            if (b) b.textContent = document.documentElement.classList.contains('dark') ? '☀️ Light' : '🌙 Dark';
+        }
+        function toggleTheme() {
+            const dark = !document.documentElement.classList.contains('dark');
+            document.documentElement.classList.toggle('dark', dark);
+            try { localStorage.setItem('nextradeTheme', dark ? 'dark' : 'light'); } catch (e) {}
+            applyThemeButton();
+        }
+        document.addEventListener('DOMContentLoaded', applyThemeButton);
+        window.addEventListener('storage', e => { if (e.key === 'nextradeTheme') applyThemeButton(); });
 
         async function fetchTodayMandate() {
             try {
@@ -4402,13 +4557,13 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                         const ltpLive = !!p.ltp_live;
                         const ltpColor = ltpLive ? 'var(--accent-green)' : 'var(--accent-amber)';
                         const ltpLabel = p.ltp_fmt || p.current_price || '—';
-                        const ltpSrc = p.ltp_source ? ` <span style="font-size:10px;color:#64748b;">(${p.ltp_source})</span>` : '';
+                        const ltpSrc = p.ltp_source ? ` <span style="font-size:10px;color:var(--muted-3);">(${p.ltp_source})</span>` : '';
                         const pnlColor = (p.pnl_raw == null || p.pnl_raw >= 0) ? 'var(--accent-green)' : 'var(--accent-red)';
                         const dir = (p.direction || 'BUY').toUpperCase();
                         const dirColor = dir === 'SELL' ? 'var(--accent-red)' : 'var(--accent-green)';
                         posHtml += `
                             <div class="modal-box" style="margin-bottom:12px;">
-                                <strong style="color:#fff;">${p.symbol} — <span style="color:${dirColor};">${dir}</span> ${p.quantity} Qty @ ${p.entry_price} (${p.trading_style})</strong><br>
+                                <strong style="color:var(--text-strong);">${p.symbol} — <span style="color:${dirColor};">${dir}</span> ${p.quantity} Qty @ ${p.entry_price} (${p.trading_style})</strong><br>
                                 LTP: <span style="color:${ltpColor};">${ltpLabel}</span>${ltpSrc}
                                 &nbsp;|&nbsp; PnL: <span style="color:${pnlColor};">${p.pnl || '+₹0.00'}</span>
                                 &nbsp;|&nbsp; <span style="color:${pnlColor};">${p.pnl_pct || '—'}</span><br><br>
@@ -4581,10 +4736,10 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                 return '';
             }
             const label = scanning
-                ? (sym ? `Scanning <strong style="color:#e2e8f0;">${sym}</strong>` : 'Scanning watchlist…')
+                ? (sym ? `Scanning <strong style="color:var(--text-soft);">${sym}</strong>` : 'Scanning watchlist…')
                 : 'Scan progress';
             const right = total > 0
-                ? `<strong style="color:#60a5fa;">${done}/${total}</strong> (${pct}%) · ${signals} signals`
+                ? `<strong style="color:var(--c-blue);">${done}/${total}</strong> (${pct}%) · ${signals} signals`
                 : `${signals} signals`;
             return `
                 <div class="opp-scan-progress" id="opp-scan-progress">
@@ -4595,6 +4750,109 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                     <div class="opp-scan-track"><div class="opp-scan-fill" style="width:${pct}%;"></div></div>
                     <div class="opp-scan-sub">${scan.message || ''}</div>
                 </div>`;
+        }
+
+        // ---- india-scanner + india-timemachine (NIFTY 500 breakouts beyond the watchlist) ----
+        let _extScanTimer = null;
+        let _extShowAll = false;
+        const EXT_ROWS = 25;
+        function extEsc(v) {
+            return String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+        function extNum(v, d) {
+            const n = Number(v);
+            return (v === null || v === undefined || !Number.isFinite(n)) ? '—' : n.toFixed(d);
+        }
+        function extVerdictStyle(v) {
+            const t = String(v || '').toLowerCase();
+            if (/(toward the stop|no edge|avoid|negative)/.test(t)) return 'color:var(--c-red);';
+            if (/(toward the target|positive)/.test(t)) return 'color:var(--c-green);';
+            return 'color:var(--c-amber);';
+        }
+        function extChecksHtml(c) {
+            if (!c) return '<span style="color:var(--muted-2);">—</span>';
+            if (c.error) return `<span title="${extEsc(c.error)}" style="color:var(--muted-2);">n/a</span>`;
+            const mark = (ok, label) => `<span style="margin-right:4px;font-weight:600;color:${ok ? 'var(--c-green)' : 'var(--c-red)'};">${label}${ok ? '✓' : '✗'}</span>`;
+            const tip = `Trend: prev close ${c.trend_ok ? 'above' : 'below'} 50-day SMA ${extNum(c.sma50, 2)}
+`
+                + `Range: ${extNum(c.atr_used_pct, 0)}% of ATR ${extNum(c.atr14, 2)} used, ${extNum(c.atr_left_R, 1)}R left
+`
+                + `Zone: ${c.resistance == null ? 'no seller level above' : 'seller level ' + extNum(c.resistance, 2) + ' (' + extNum(c.room_R, 1) + 'R away)'}`;
+            return `<span title="${extEsc(tip)}">${mark(c.trend_ok, 'T')}${mark(c.range_ok, 'R')}${mark(c.zone_ok, 'Z')}</span>`;
+        }
+        async function runExternalScan() {
+            try {
+                const res = await fetch('/api/external_scan/run', {method: 'POST'});
+                const out = await res.json();
+                alert(out.message || 'Requested.');
+            } catch (e) { alert('Could not start the scan: ' + e); }
+            fetchExternalScan();
+        }
+        async function fetchExternalScan() {
+            const box = document.getElementById('ext-scan-container');
+            if (!box) return;
+            let d;
+            try {
+                d = await (await fetch('/api/external_scan')).json();
+            } catch (e) {
+                box.innerHTML = '<div class="card"><p style="color:var(--c-red);">Breakout scan unavailable: ' + extEsc(e) + '</p></div>';
+                return;
+            }
+            const st = d.stages || {};
+            const busy = d.running || d.status === 'not_run' || d.status === 'running' || d.status === 'waiting_for_orb' || d.status === 'retrying';
+            if (busy && !_extScanTimer) _extScanTimer = setInterval(fetchExternalScan, 20000);
+            if (!busy && _extScanTimer) { clearInterval(_extScanTimer); _extScanTimer = null; }
+            const statusText = {
+                not_run: 'Not run yet today (starts with the dashboard on weekdays from 08:00).',
+                running: 'Running…', waiting_for_orb: 'Daily scan done; breakout scan runs after ' + extEsc((d.config || {}).orb_at || '10:15') + '.',
+                retrying: 'Last attempt failed; retrying in 15 minutes.', done: 'Done.', error: 'Failed: ' + extEsc(d.error || ''),
+            }[d.status] || extEsc(d.status);
+            const rep = st.replays ? ` · replays ${st.replays.done}/${st.replays.of}` : '';
+            const ranked = (d.breakouts || []).slice().sort((x, y) =>
+                ((y.replay ? 1 : 0) - (x.replay ? 1 : 0))
+                || ((y.hit || {}).pct_over || 0) - ((x.hit || {}).pct_over || 0));
+            const shown = _extShowAll ? ranked : ranked.slice(0, EXT_ROWS);
+            const more = ranked.length > EXT_ROWS
+                ? `<p style="margin:6px 0;"><a href="#" onclick="_extShowAll=!_extShowAll;fetchExternalScan();return false;">${_extShowAll ? 'Show top ' + EXT_ROWS : 'Show all ' + ranked.length + ' breakouts'}</a></p>` : '';
+            const rows = shown.map(b => {
+                const h = b.hit || {}, p = b.plan, r = b.replay || {}, hi = b.history || {};
+                const trade = p ? `<button class="btn btn-green" style="padding:3px 8px;font-size:12px;" onclick="populateTicket('${extEsc(b.symbol)}', ${p.entry}, ${p.stop}, ${p.target}, 'BUY', 'INTRADAY', 'Opening Range Breakout (ORB)', ${p.qty}, 'structural')">🎟️ Trade</button>` : '';
+                const replay = b.replay
+                    ? `${extNum(r.p_target,0)}% / ${extNum(r.p_stop,0)}% · ${extNum(r.avg_R_net,2)}R`
+                    : (b.replay_error ? `<span title="${extEsc(b.replay_error)}" style="color:var(--c-red);">error</span>` : '<span style="color:var(--muted-2);">—</span>');
+                const hist = b.history
+                    ? `${hi.triggered ?? '—'} fired: ${hi.target ?? 0}T / ${hi.stop ?? 0}S · ${extNum(hi.avg_R_net,2)}R`
+                    : '<span style="color:var(--muted-2);">—</span>';
+                const notes = (b.verdict_notes || []).concat(b.warnings || []).join(' | ');
+                return `<tr>
+                    <td><b>${extEsc(b.symbol)}</b>${(h.session_close && h.session_close < '15:30') ? ` <span title="Continuous trading ends ${extEsc(h.session_close)} (closing auction after)" style="color:var(--c-amber);">ends ${extEsc(h.session_close)}</span>` : ''}</td>
+                    <td>${extEsc(h.at || '')}</td>
+                    <td>${p ? extNum(p.entry,2) : extNum(h.price,2)}</td>
+                    <td>${p ? extNum(p.stop,2) : '—'}</td>
+                    <td>${p ? extNum(p.target,2) : '—'}</td>
+                    <td>${p ? extNum(p.risk_pct,2) + '%' : '—'}</td>
+                    <td>${p ? p.qty : '—'}</td>
+                    <td>${replay}</td>
+                    <td>${hist}</td>
+                    <td>${extChecksHtml(b.checks)}</td>
+                    <td title="${extEsc(notes)}" style="${extVerdictStyle(b.verdict)}">${extEsc(b.verdict || '')}</td>
+                    <td>${trade}</td></tr>`;
+            }).join('');
+            const daily = (d.daily || []).slice(0, 30).map(h =>
+                `<span style="display:inline-block;margin:2px 6px 2px 0;padding:2px 8px;border-radius:10px;background:rgba(148,163,184,.15);" title="${extEsc((h.setups || []).join(', '))}">${extEsc(h.symbol)} <span style="color:var(--muted-2);">${extEsc((h.setups || []).join(', '))}</span></span>`).join('');
+            box.innerHTML = `<div class="card">
+                <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;">
+                    <h3 style="margin:0;">📡 Breakouts beyond the watchlist <span style="font-weight:normal;color:var(--muted-2);font-size:13px;">NIFTY 500 · india-scanner + india-timemachine</span></h3>
+                    <button class="btn" onclick="runExternalScan()" ${busy && d.running ? 'disabled' : ''}>↻ Run breakout scan now</button>
+                </div>
+                <p style="color:var(--muted-2);margin:6px 0;">${statusText}${d.orb_as_of ? ' · breakouts as of ' + extEsc(d.orb_as_of) : ''}${d.orb_scanned ? ' · ' + d.orb_scanned + ' charts' : ''}${rep}</p>
+                <p style="color:var(--muted-2);font-size:12px;margin:0 0 8px;">Plan: buy the breakout, stop at the opening-range midpoint, target 1R, flat by ${extEsc((d.config || {}).until || '15:20')}. Replays = target% / stop% and average R after charges over resampled sessions; Past = the same rule on this stock's earlier sessions. Checks T·R·Z (trend above 50-day SMA, target fits the ATR left, no seller level before target) are for reference: over 10,187 NIFTY 500 breakouts (Sep–Dec 2026) passing all three did <b>worse</b>, not better. A scan is a list of charts, not a list of buys — Trade only fills the ticket.</p>
+                ${rows ? `<div style="overflow-x:auto;"><table class="data-table" style="width:100%;font-size:13px;">
+                    <thead><tr><th>Symbol</th><th>Trigger</th><th>Entry</th><th>Stop</th><th>Target</th><th>Risk</th><th>Qty</th><th>Replays T/S · avg R</th><th>Past sessions</th><th title="Trend (above 50-day SMA) · Range (target fits in ATR left) · Zone (no seller level before target)">Checks T·R·Z</th><th>Verdict</th><th></th></tr></thead>
+                    <tbody>${rows}</tbody></table></div>${more}`
+                    : (st.orb && st.orb.ok ? '<p>No opening-range breakouts today.</p>' : '')}
+                ${daily ? `<details style="margin-top:10px;"><summary>Daily setups (pre-market, ${(d.daily || []).length})</summary><div style="margin-top:6px;">${daily}</div></details>` : ''}
+            </div>`;
         }
 
         async function fetchOpportunities() {
@@ -4647,7 +4905,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                     const sigPct = parseInt(o.signal_strength_pct) || 0;
                     const sigClass = sigPct >= 85 ? '' : sigPct >= 75 ? 'med' : 'low';
                     const whyHtml = (o.why_this_trade || []).map(w => `<span style="display:block; margin-bottom:3px;">✅ ${w}</span>`).join('');
-                    const invHtml = (o.invalidation_rules || []).map(r => `<span style="display:block; margin-bottom:3px; color:#f87171;">⚠️ ${r}</span>`).join('');
+                    const invHtml = (o.invalidation_rules || []).map(r => `<span style="display:block; margin-bottom:3px; color:var(--c-red);">⚠️ ${r}</span>`).join('');
                     const thesis = o.investment_thesis || [];
                     const scores = o.factor_scores || null;
                     const badges = o.factor_badges || {};
@@ -4666,76 +4924,76 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                             const v = scores[k];
                             if (v == null) return '';
                             const badge = badges[k] || '';
-                            const tr = (trends[k] && trends[k].label) ? ` <span style="color:#94a3b8;font-size:10px;">${trends[k].label}</span>` : '';
-                            return `<span style="display:inline-block;margin:2px 8px 2px 0;padding:3px 8px;background:#0f172a;border:1px solid #334155;border-radius:4px;font-size:11px;">
-                                <strong style="color:#e2e8f0;">${lab}</strong>
-                                <span style="color:#60a5fa;margin-left:4px;">${Math.round(v)}</span>
-                                <span style="color:#94a3b8;margin-left:4px;font-size:10px;">${badge}</span>${tr}
+                            const tr = (trends[k] && trends[k].label) ? ` <span style="color:var(--muted-2);font-size:10px;">${trends[k].label}</span>` : '';
+                            return `<span style="display:inline-block;margin:2px 8px 2px 0;padding:3px 8px;background:var(--surface-sunken);border:1px solid var(--line-strong);border-radius:4px;font-size:11px;">
+                                <strong style="color:var(--text-soft);">${lab}</strong>
+                                <span style="color:var(--c-blue);margin-left:4px;">${Math.round(v)}</span>
+                                <span style="color:var(--muted-2);margin-left:4px;font-size:10px;">${badge}</span>${tr}
                             </span>`;
                         }).join('');
                     }
                     let peerLine = '';
                     if (rel.pe != null && rel.sector_pe_median != null && rel.pe_vs_sector_pct != null) {
                         const pct = rel.pe_vs_sector_pct;
-                        const tone = pct < 0 ? '#4ade80' : '#fbbf24';
-                        peerLine = `<div style="margin-top:6px;font-size:11px;color:#94a3b8;">P/E ${Number(rel.pe).toFixed(1)} · Sector ${Number(rel.sector_pe_median).toFixed(1)} · <span style="color:${tone};font-weight:600;">${pct > 0 ? '+' : ''}${Number(pct).toFixed(0)}% vs peers</span></div>`;
+                        const tone = pct < 0 ? 'var(--c-green)' : 'var(--c-amber)';
+                        peerLine = `<div style="margin-top:6px;font-size:11px;color:var(--muted-2);">P/E ${Number(rel.pe).toFixed(1)} · Sector ${Number(rel.sector_pe_median).toFixed(1)} · <span style="color:${tone};font-weight:600;">${pct > 0 ? '+' : ''}${Number(pct).toFixed(0)}% vs peers</span></div>`;
                     }
                     const thesisHtml = thesis.length
                         ? thesis.map(t => `<span style="display:block; margin-bottom:3px;">📌 ${t}</span>`).join('')
-                        : '<span style="color:#64748b;">No fundamental thesis (store miss or incomplete annuals)</span>';
+                        : '<span style="color:var(--muted-3);">No fundamental thesis (store miss or incomplete annuals)</span>';
                     const aiHtml = o.ai_summary
-                        ? `<div style="margin-top:10px;padding:8px 10px;background:#0f172a;border-left:3px solid #60a5fa;border-radius:2px;font-size:12px;color:#cbd5e1;line-height:1.45;">${o.ai_summary}</div>`
+                        ? `<div style="margin-top:10px;padding:8px 10px;background:var(--surface-sunken);border-left:3px solid var(--c-blue);border-radius:2px;font-size:12px;color:var(--text-soft);line-height:1.45;">${o.ai_summary}</div>`
                         : '';
                     let strengthHtml = '';
                     if (strength.technical != null) {
                         const f = strength.fundamental != null ? Math.round(strength.fundamental) : '—';
-                        strengthHtml = `<div style="margin-top:8px;font-size:11px;color:#94a3b8;">
-                            Opportunity strength (display): Technical <strong style="color:#e2e8f0;">${Math.round(strength.technical)}</strong>
-                            · Fundamental <strong style="color:#e2e8f0;">${f}</strong>
-                            · Overall <strong style="color:#60a5fa;">${Math.round(strength.overall_opportunity || 0)}</strong>
+                        strengthHtml = `<div style="margin-top:8px;font-size:11px;color:var(--muted-2);">
+                            Opportunity strength (display): Technical <strong style="color:var(--text-soft);">${Math.round(strength.technical)}</strong>
+                            · Fundamental <strong style="color:var(--text-soft);">${f}</strong>
+                            · Overall <strong style="color:var(--c-blue);">${Math.round(strength.overall_opportunity || 0)}</strong>
                         </div>`;
                     }
                     const intelBlock = scores || thesis.length ? `
                         <div style="flex:1.2;">
-                            <strong style="color:#a78bfa; font-size:12px;">INVESTMENT INTELLIGENCE</strong>
-                            <div style="font-size:10px;color:#64748b;margin-top:2px;">${asOf}${meta.factor_version ? ' · factors v' + meta.factor_version : ''}</div>
+                            <strong style="color:var(--c-purple); font-size:12px;">INVESTMENT INTELLIGENCE</strong>
+                            <div style="font-size:10px;color:var(--muted-3);margin-top:2px;">${asOf}${meta.factor_version ? ' · factors v' + meta.factor_version : ''}</div>
                             <div style="margin-top:8px;">${factorStrip}</div>
                             ${peerLine}
-                            <div style="margin-top:8px; font-size:12px; color:#cbd5e1;">${thesisHtml}</div>
+                            <div style="margin-top:8px; font-size:12px; color:var(--text-soft);">${thesisHtml}</div>
                             ${aiHtml}
                             ${strengthHtml}
                         </div>` : `
                         <div style="flex:1;">
-                            <strong style="color:#64748b; font-size:12px;">INVESTMENT INTELLIGENCE</strong>
-                            <div style="margin-top:6px;font-size:12px;color:#64748b;">Factors unavailable</div>
+                            <strong style="color:var(--muted-3); font-size:12px;">INVESTMENT INTELLIGENCE</strong>
+                            <div style="margin-top:6px;font-size:12px;color:var(--muted-3);">Factors unavailable</div>
                         </div>`;
                     const entryFmt = formatInrPrice(o.suggested_entry);
                     const slFmt = formatInrPrice(o.suggested_stop_loss);
                     const tpFmt = formatInrPrice(o.suggested_target);
                     const src = o.price_source || 'ANGEL';
                     const dir = (o.direction || 'BUY').toUpperCase();
-                    const dirColor = dir === 'SELL' ? '#f87171' : '#4ade80';
+                    const dirColor = dir === 'SELL' ? 'var(--c-red)' : 'var(--c-green)';
                     const srcBadge = src.startsWith('ANGEL')
                         ? `<span class="badge badge-green" style="font-size:10px; margin-left:6px;">${src}</span>`
                         : `<span class="badge badge-amber" style="font-size:10px; margin-left:6px;">${src}</span>`;
                     rows += `
                         <tr class="opp-main-row" id="opp-row-${idx}" onclick="toggleOppDetail(${idx})">
-                            <td><strong style="color:#e2e8f0; font-size:14px;">${o.symbol}</strong>${srcBadge} <span class="opp-chevron" id="chev-${idx}">▼</span></td>
+                            <td><strong style="color:var(--text-soft); font-size:14px;">${o.symbol}</strong>${srcBadge} <span class="opp-chevron" id="chev-${idx}">▼</span></td>
                             <td><span class="opp-style-badge">${o.trading_style}</span><div style="color:${dirColor}; font-size:11px; font-weight:700; margin-top:2px;">${dir}</div></td>
-                            <td style="color:#94a3b8; font-size:12px;">${o.strategy}</td>
-                            <td><strong style="color:#fff;">₹${entryFmt}</strong></td>
-                            <td><strong style="color:#f87171;">₹${slFmt}</strong></td>
-                            <td><strong style="color:#4ade80;">₹${tpFmt}</strong></td>
-                            <td style="color:#fbbf24; font-weight:700;">${o.risk_reward_ratio}</td>
+                            <td style="color:var(--muted-2); font-size:12px;">${o.strategy}</td>
+                            <td><strong style="color:var(--text-strong);">₹${entryFmt}</strong></td>
+                            <td><strong style="color:var(--c-red);">₹${slFmt}</strong></td>
+                            <td><strong style="color:var(--c-green);">₹${tpFmt}</strong></td>
+                            <td style="color:var(--c-amber); font-weight:700;">${o.risk_reward_ratio}</td>
                             <td><span class="sig-bar ${sigClass}">${sigPct}%</span></td>
                             <td><button class="btn btn-green" style="padding:5px 14px; font-size:12px;" onclick="event.stopPropagation(); populateTicket('${o.symbol}', '${o.suggested_entry}', '${o.suggested_stop_loss}', '${o.suggested_target}', '${dir}', '${(o.trading_style || 'INTRADAY')}', '${String(o.strategy || '').replace(/'/g, "\\'")}', '${o.suggested_quantity || 10}')">🎟️ Trade</button></td>
                         </tr>
                         <tr class="opp-detail-row" id="opp-detail-${idx}">
                             <td colspan="9">
                                 <div style="display:flex; gap:28px; flex-wrap:wrap;">
-                                    <div style="flex:1;min-width:180px;"><strong style="color:#60a5fa; font-size:12px;">WHY THIS TRADE? (Technical)</strong><div style="margin-top:6px; font-size:12px; color:#cbd5e1;">${whyHtml}</div></div>
+                                    <div style="flex:1;min-width:180px;"><strong style="color:var(--c-blue); font-size:12px;">WHY THIS TRADE? (Technical)</strong><div style="margin-top:6px; font-size:12px; color:var(--text-soft);">${whyHtml}</div></div>
                                     ${intelBlock}
-                                    <div style="flex:1;min-width:160px;"><strong style="color:#fbbf24; font-size:12px;">INVALIDATION RULES</strong><div style="margin-top:6px; font-size:12px;">${invHtml}</div></div>
+                                    <div style="flex:1;min-width:160px;"><strong style="color:var(--c-amber); font-size:12px;">INVALIDATION RULES</strong><div style="margin-top:6px; font-size:12px;">${invHtml}</div></div>
                                     <div style="display:flex; align-items:center;"><button class="btn btn-green" style="padding:8px 20px;" onclick="populateTicket('${o.symbol}', '${o.suggested_entry}', '${o.suggested_stop_loss}', '${o.suggested_target}', '${dir}', '${(o.trading_style || 'INTRADAY')}', '${String(o.strategy || '').replace(/'/g, "\\'")}', '${o.suggested_quantity || 10}')">🎟️ View Full Trade Plan</button></div>
                                 </div>
                             </td>
@@ -4765,7 +5023,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                             <tbody>${rows}</tbody>
                         </table>
                         </div>
-                        <div style="padding:10px 16px; font-size:11px; color:#64748b;">
+                        <div style="padding:10px 16px; font-size:11px; color:var(--muted-3);">
                             💡 Ranked by EnhancedAnalyzer confidence across your watchlist. Entry/SL/Target use live Angel LTP.
                             ${scanMeta}
                         </div>
@@ -4794,8 +5052,8 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             const chev = document.getElementById('chev-' + idx);
             const isOpen = detailRow.classList.contains('open');
             detailRow.classList.toggle('open', !isOpen);
-            if (!isOpen) { chev.style.transform = 'rotate(180deg)'; chev.style.color = '#60a5fa'; }
-            else { chev.style.transform = ''; chev.style.color = '#64748b'; }
+            if (!isOpen) { chev.style.transform = 'rotate(180deg)'; chev.style.color = 'var(--c-blue)'; }
+            else { chev.style.transform = ''; chev.style.color = 'var(--muted-3)'; }
         }
 
         async function fetchWatchlist(manual) {
@@ -5216,7 +5474,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             }
         }
 
-        function populateTicket(symbol, entry, sl, tp, direction, style, strategy, qty) {
+        function populateTicket(symbol, entry, sl, tp, direction, style, strategy, qty, levelMode) {
             const dir = String(direction || 'BUY').toUpperCase() === 'SELL' ? 'SELL' : 'BUY';
             const num = (v) => {
                 const n = parseFloat(String(v).replace(/[^0-9.\-]/g, ''));
@@ -5226,11 +5484,14 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             const slN = num(sl);
             const tpN = num(tp);
             // Preserve SL/TP geometry vs entry when live LTP refresh shifts entry slightly
+            // levelMode 'structural' (breakout card): the stop is a chart level (opening-range
+            // midpoint) and stays put; the target is re-set to 1R from the live entry.
             window._tkPreserveLevels = {
                 direction: dir,
                 entry: entryN,
                 sl: slN,
                 tp: tpN,
+                mode: levelMode === 'structural' ? 'structural' : 'scale',
             };
 
             document.getElementById('tk-symbol').value = symbol;
@@ -5277,6 +5538,51 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             btn.click();
         }
 
+        function nseTick(price) {
+            if (price < 250) return 0.01;
+            if (price < 1000) return 0.05;
+            if (price < 5000) return 0.10;
+            if (price < 10000) return 0.50;
+            if (price < 20000) return 1.00;
+            return 5.00;
+        }
+        // Long breakout re-priced at the live LTP: stop stays on its chart level, target = 1R.
+        function structuralLevels(ltp, sl, planEntry, planTarget) {
+            const out = { sl: sl, tp: NaN, warnings: [], blocked: false };
+            const planRisk = planEntry - sl;
+            if (!(ltp > sl)) {
+                out.blocked = true;
+                out.warnings.push(`Price ${ltp.toFixed(2)} is at or below the stop ${sl.toFixed(2)}: this breakout has failed. Don't take it.`);
+                return out;
+            }
+            const risk = ltp - sl;
+            const t = nseTick(ltp);
+            out.tp = Math.ceil((ltp + risk) / t - 1e-9) * t;
+            if (Number.isFinite(planTarget) && ltp >= planTarget) {
+                out.warnings.push(`Price is already past the planned target ${planTarget.toFixed(2)}: the breakout move has probably played out.`);
+            }
+            if (planRisk > 0 && risk > 1.5 * planRisk) {
+                out.warnings.push(`Price has run ${((ltp - planEntry) / planRisk).toFixed(1)}R above the planned entry ${planEntry.toFixed(2)}; risk is now ${(risk / planRisk).toFixed(1)}x the plan, so the replay numbers no longer apply.`);
+            } else if (planRisk > 0 && ltp < planEntry - 0.5 * planRisk) {
+                out.warnings.push(`Price has fallen back ${((planEntry - ltp) / planRisk).toFixed(1)}R below the planned entry ${planEntry.toFixed(2)}, toward the stop.`);
+            }
+            return out;
+        }
+        function setTicketNote(text, isWarning) {
+            let note = document.getElementById('tk-level-note');
+            const entryEl = document.getElementById('tk-entry');
+            if (!note && entryEl) {
+                note = document.createElement('div');
+                note.id = 'tk-level-note';
+                note.className = 'sub-text';
+                note.style.margin = '4px 0 8px';
+                const row = entryEl.closest('.input-group') ? entryEl.closest('.input-group').parentElement : null;
+                if (row && row.parentElement) row.parentElement.insertBefore(note, row.nextSibling);
+            }
+            if (!note) return;
+            note.style.color = isWarning ? 'var(--c-amber)' : 'var(--muted-2)';
+            note.innerText = text || '';
+        }
         async function fetchTicketLiveLtp(preserveGeometry) {
             const sym = (document.getElementById('tk-symbol').value || 'RELIANCE').trim().toUpperCase();
             const badge = document.getElementById('tk-ltp-badge');
@@ -5291,7 +5597,15 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                     if (badge) badge.innerText = '(LTP ' + ltp.toFixed(2) + ' · ' + (data.source || 'ANGEL') + ')';
                     // Keep SELL/BUY SL-TP distances when refreshing LTP from Opportunities
                     const preserved = window._tkPreserveLevels;
-                    if (preserveGeometry && preserved && preserved.entry > 0) {
+                    setTicketNote('', false);
+                    if (preserveGeometry && preserved && preserved.entry > 0 && preserved.mode === 'structural'
+                            && Number.isFinite(preserved.sl)) {
+                        const lv = structuralLevels(ltp, preserved.sl, preserved.entry, preserved.tp);
+                        document.getElementById('tk-sl').value = preserved.sl.toFixed(2);
+                        if (Number.isFinite(lv.tp)) document.getElementById('tk-tp').value = lv.tp.toFixed(2);
+                        const base = `Breakout plan: stop kept at the opening-range midpoint ${preserved.sl.toFixed(2)}, target reset to 1R from the live price.`;
+                        setTicketNote(lv.warnings.length ? '⚠️ ' + lv.warnings.join(' ') : base, lv.warnings.length > 0);
+                    } else if (preserveGeometry && preserved && preserved.entry > 0) {
                         const scale = ltp / preserved.entry;
                         if (Number.isFinite(preserved.sl)) {
                             document.getElementById('tk-sl').value = (preserved.sl * scale).toFixed(2);
@@ -5338,7 +5652,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                 const s = data.summary;
                 const dirBadge = direction === 'SELL' ? 'badge-red' : 'badge-green';
                 document.getElementById('plan-summary-box').innerHTML = `
-                    <strong style="font-size:15px; color:#fff;">${s.title}</strong><br>
+                    <strong style="font-size:15px; color:var(--text-strong);">${s.title}</strong><br>
                     <span class="badge ${dirBadge}" style="margin-top:4px; display:inline-block;">${direction} · ${s.style_strategy}</span><br><br>
                     Capital Required: <strong>${s.capital_required}</strong><br>
                     Maximum Risk: <span style="color:var(--accent-red);">${s.maximum_loss}</span><br>
@@ -5356,6 +5670,22 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             }
         }
 
+        function scheduledOutcomeHtml(o) {
+            const out = o.outcome;
+            if (o.status !== 'FILLED' || !out) return '';
+            if (out.state === 'OPEN') {
+                return '<div class="sub-text" style="color:var(--accent-amber);">Position open</div>';
+            }
+            const pnl = Number(out.net_pnl);
+            const hasPnl = out.net_pnl !== null && out.net_pnl !== undefined && !isNaN(pnl);
+            const pnlColor = hasPnl && pnl >= 0 ? 'var(--accent-green)' : 'var(--accent-red)';
+            const pnlText = hasPnl ? `${pnl >= 0 ? '+' : '−'}₹${Math.abs(pnl).toLocaleString('en-IN', {minimumFractionDigits: 2, maximumFractionDigits: 2})}` : '';
+            const at = String(out.closed_at || '').slice(11);
+            const px = out.exit_price ? ` @ ₹${Number(out.exit_price).toLocaleString('en-IN', {minimumFractionDigits: 2})}` : '';
+            return `<div class="sub-text">Closed ${at}${px} · ${out.exit_label || 'Closed'}`
+                + (pnlText ? ` · <strong style="color:${pnlColor};">${pnlText}</strong> net` : '') + '</div>';
+        }
+
         async function refreshScheduledOrders() {
             try {
                 const res = await fetch('/api/scheduled_paper_trades');
@@ -5367,7 +5697,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                     box.innerHTML = 'No armed schedules.';
                     return;
                 }
-                let html = '<strong style="color:#fff;">Scheduled paper orders</strong><br>';
+                let html = '<strong style="color:var(--text-strong);">Scheduled paper orders</strong><br>';
                 orders.slice().reverse().slice(0, 8).forEach(o => {
                     const st = o.status || '';
                     const color = st === 'ARMED' ? 'var(--accent-amber)' : (st === 'FILLED' ? 'var(--accent-green)' : 'var(--text-muted)');
@@ -5377,7 +5707,8 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
                         · ${o.symbol} ${o.direction} × ${o.quantity}
                         · start <strong>${o.start_hhmm}</strong> IST
                         ${st === 'ARMED' ? ` <button class="btn btn-amber btn-sm" onclick="cancelScheduled('${o.schedule_id}')">Cancel</button>` : ''}
-                        ${st === 'FILLED' && o.executed_at_ist ? `<div class="sub-text" style="color:var(--accent-green);">Filled ${o.executed_at_ist} IST</div>` : ''}
+                        ${st === 'FILLED' && o.executed_at_ist ? `<div class="sub-text" style="color:var(--accent-green);">Filled ${o.executed_at_ist} IST${o.fill_price ? ` @ ₹${Number(o.fill_price).toLocaleString('en-IN', {minimumFractionDigits: 2})}` : ''}${o.fill_quantity ? ` × ${o.fill_quantity}` : ''}</div>` : ''}
+                        ${scheduledOutcomeHtml(o)}
                         ${showErr ? `<div class="sub-text" style="color:var(--accent-red);">${o.last_error}</div>` : ''}
                     </div>`;
                 });
@@ -5516,6 +5847,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
         fetchStrategies();
         updateStatus();
         fetchOpportunities();
+        fetchExternalScan();
         fetchWatchlist();
         fetchHoldings();
         fetchPremarket();
@@ -5574,13 +5906,15 @@ def start_dashboard_server():
     _amb._last_error = None
     start_angel_market_data()
     start_opportunity_scanner()
+    # india-scanner + india-timemachine (vendored, MIT): NIFTY 500 breakouts and their replays.
+    external_scan.start_external_scan()
     paper_scheduler.start_scheduler_worker(
         now_fn=now_ist,
         market_open_fn=is_market_open,
         fill_fn=fill_paper_trade_plan,
         interval_sec=5.0,
     )
-    # Angel MIS parity: force-close INTRADAY/SCALPING paper at 15:15 IST
+    # Angel MIS parity: force-close INTRADAY/SCALPING paper at paper_scheduler.INTRADAY_SQUARE_OFF IST
     try:
         so = _square_off_due_paper_positions(now_ist())
         if so.get("closed_count"):
@@ -5628,7 +5962,7 @@ def start_dashboard_server():
     print("[*] Angel One WebSocket market data starting in background…")
     print("[*] Paper trades require live Angel LTP (fail closed if quote unavailable)")
     print("[*] Paper positions persist across opportunity rescan / server restart")
-    print("[*] INTRADAY/SCALPING paper auto square-off at 03:15 PM IST (Angel MIS parity)")
+    print("[*] INTRADAY/SCALPING paper auto square-off at 03:20 PM IST (Angel MIS parity)")
     print("="*70 + "\n")
     
     def _open_browser():

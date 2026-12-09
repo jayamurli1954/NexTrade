@@ -429,7 +429,7 @@ def test_report_daily_cumulative_drawdown_and_excel(tmp_path):
     assert a["win_rate_pct"] == 50.0 and a["worst_day"] == -1200
     x = write_excel(tmp_path, out_dir=tmp_path / "out")
     wb = openpyxl.load_workbook(x)
-    assert wb.sheetnames == ["Summary", "Daily & Cumulative", "Strategy-days", "Legs"]
+    assert wb.sheetnames == ["Summary", "Daily & Cumulative", "Strategy-days", "Legs", "Quote outages"]
     assert wb["Legs"].max_row == 2
 
 
@@ -478,3 +478,58 @@ def test_bn_monthly_straddle_trades_inside_window(tmp_path):
     assert ce.stop == round(ce.entry * 1.35, 2)
     s.on_tick(datetime(2026, 12, 17, 10, 0), _bn_ticks(61500, 850, 300))   # CE through stop, no trail
     assert ce.exit_reason == "sl" and pe.stop == round(pe.entry * 1.35, 2)
+
+
+def test_mtm_peak_and_low_recorded_with_times(tmp_path, chain):
+    """Today's shape: one leg stops, survivor decays (MTM peaks), then bounces back before 15:15."""
+    s, root = _strategy(tmp_path, chain)
+    s.on_tick(datetime(2026, 11, 24, 9, 20), ticks(24000, 100, 100))
+    s.on_tick(datetime(2026, 11, 24, 9, 21), ticks(24000, 100, 100))      # enter 99.75 / 99.75
+    s.on_tick(datetime(2026, 11, 24, 9, 40), ticks(23850, 70, 126))       # PE stopped at 126.25
+    s.on_tick(datetime(2026, 11, 24, 11, 30), ticks(23700, 30, 150))      # CE decays: MTM peak
+    s.on_tick(datetime(2026, 11, 24, 13, 0), ticks(23800, 60, 140))       # gives some back
+    s.on_tick(datetime(2026, 11, 24, 15, 15), ticks(23820, 55, 135))      # time exit
+    assert s.done
+    row = list(csv.DictReader((root / "summary.csv").open()))[0]
+    peak, low, net = float(row["mtm_peak"]), float(row["mtm_low"]), float(row["net_pnl"])
+    assert row["mtm_peak_time"].endswith("11:30:00")
+    assert peak > net > low
+    # peak = (99.75-30.25 on CE) + (99.75-126.25 on PE), marked at ask, net of charges so far
+    assert peak == pytest.approx(((99.75 - 30.25) + (99.75 - 126.25)) * 65 - _charges_at_peak(s), abs=1.0)
+    done = [e for e in map(__import__("json").loads, (root / "2026-11-24_t_events.jsonl").open())
+            if e["kind"] == "day_done"][0]
+    assert done["mtm_peak"] == float(row["mtm_peak"])
+
+
+def _charges_at_peak(s):
+    ce, pe = s.s.legs
+    # entry charges on both legs + the PE stop-out fill; CE exit charge came later
+    from research.timed_straddle.costs import fill_cost
+    return (fill_cost(ce.entry, s.p.qty, "SELL", s.p.brokerage_per_order)
+            + fill_cost(pe.entry, s.p.qty, "SELL", s.p.brokerage_per_order)
+            + fill_cost(pe.exit, s.p.qty, "BUY", s.p.brokerage_per_order))
+
+
+def test_mtm_peak_survives_restart(tmp_path, chain):
+    s, _ = _strategy(tmp_path, chain)
+    s.on_tick(datetime(2026, 11, 24, 9, 20), ticks(24000, 100, 100))
+    s.on_tick(datetime(2026, 11, 24, 9, 21), ticks(24000, 100, 100))
+    s.on_tick(datetime(2026, 11, 24, 10, 0), ticks(24000, 60, 60))        # both decay: peak
+    peak = s.s.extra["mtm_peak"]
+    again, _ = _strategy(tmp_path, chain)
+    again.on_tick(datetime(2026, 11, 24, 10, 5), ticks(24000, 90, 90))    # lower MTM after restart
+    assert again.s.extra["mtm_peak"] == peak
+
+
+def test_report_giveback_uses_only_rows_with_peak(tmp_path):
+    from trading_app.options_paper.report import load_summary, strategy_stats
+    import pandas as pd
+    pd.DataFrame([  # first row is from before peaks were logged: blank mtm_peak
+        {"date": "2026-11-23", "strategy": "a", "net_pnl": 4629.81, "charges": 115,
+         "fill_vs_model_points": "", "mtm_peak": ""},
+        {"date": "2026-12-03", "strategy": "a", "net_pnl": 1541.84, "charges": 135,
+         "fill_vs_model_points": "", "mtm_peak": 4600.0},
+    ]).to_csv(tmp_path / "summary.csv", index=False)
+    st = {r["strategy"]: r for r in strategy_stats(load_summary(tmp_path))}
+    assert st["a"]["days_with_peak"] == 1
+    assert st["a"]["avg_giveback"] == pytest.approx(4600.0 - 1541.84)

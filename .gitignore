@@ -45,6 +45,7 @@ storage/manual_zerodha_holdings.json
 storage/paper_day_risk_policy.json
 storage/research/
 storage/backups/
+storage/scanner_ohlc_cache/
 
 # Research datasets (regenerated locally)
 research/data/
@@ -69,3 +70,6 @@ Thumbs.db
 *.backup
 .gitignore.bak 
 config.json.backup* 
+storage/external_scan/
+research/orb_3r_filter/trades.csv
+storage/mandate/

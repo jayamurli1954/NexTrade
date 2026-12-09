@@ -8,6 +8,10 @@ candidates, if hedging) -> READY -> OPEN -> DONE / SKIPPED.
 Fills at the real quote (sell at bid, buy at ask). Short legs: stop on LTP >= entry x (1+sl%),
 optional target on LTP <= entry x (1-target%). An exited short is not re-entered in this V1
 (``max_adjustments`` is ignored here). Hedges are held until the position closes.
+
+NOTE: Re-entries deliberately disabled. Backtest (Dec 2026) showed a leg's round-trip cost
+(bid/ask slippage, flat per-order brokerage, STT on the sell premium, exchange charges and GST)
+exceeds the recoverable profit on a re-entered leg. No config toggle currently planned; re-enable only after cost-reanalysis.
 """
 
 from __future__ import annotations
@@ -133,6 +137,7 @@ class PremiumStranglePaper(TimedStraddlePaper):
 
         if self.s.phase != "OPEN":
             return
+        self._track_mtm(quotes, now)
         if m >= exit_m:
             self._close_all(quotes, spot, vix, now, "time")
             return

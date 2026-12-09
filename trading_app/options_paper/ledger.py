@@ -6,9 +6,14 @@ import csv
 import json
 from datetime import date, datetime
 from pathlib import Path
-from typing import Any, Dict, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 DEFAULT_DIR = Path(__file__).resolve().parents[2] / "logs" / "options_paper"
+
+SUMMARY_FIELDS = ["date", "strategy", "symbol", "expiry", "atm", "entry_credit", "exit_reason",
+                  "gross_points", "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points", "legs",
+                  "quote_outages", "quote_outage_s", "outage_while_open",
+                  "mtm_peak", "mtm_peak_time", "mtm_low", "mtm_low_time"]
 
 
 class PaperLedger:
@@ -41,12 +46,46 @@ class PaperLedger:
         except (OSError, ValueError):
             return None
 
+    def outage_totals(self) -> Tuple[int, int, bool]:
+        """(count, total seconds, any while a position was open) of today's ``quote_outage`` events."""
+        count = secs = 0
+        while_open = False
+        if not self.events_path.exists():
+            return 0, 0, False
+        with self.events_path.open(encoding="utf-8") as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if rec.get("kind") == "quote_outage":
+                    count += 1
+                    secs += int(rec.get("seconds") or 0)
+                    while_open = while_open or bool(rec.get("position_open"))
+        return count, secs, while_open
+
     def write_summary(self, row: Dict[str, Any]) -> None:
+        fields = SUMMARY_FIELDS
+        self._upgrade_summary_header(fields)
         new = not self.summary_path.exists()
-        fields = ["date", "strategy", "symbol", "expiry", "atm", "entry_credit", "exit_reason",
-                  "gross_points", "charges", "net_pnl", "model_entry_credit", "fill_vs_model_points", "legs"]
         with self.summary_path.open("a", encoding="utf-8", newline="") as fh:
             w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
             if new:
                 w.writeheader()
             w.writerow({**row, "date": self.day.isoformat(), "strategy": self.strategy_id})
+
+    def _upgrade_summary_header(self, fields: List[str]) -> None:
+        """Rewrite an older summary.csv with the current column set (new columns left blank)."""
+        if not self.summary_path.exists():
+            return
+        with self.summary_path.open(encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            if list(reader.fieldnames or []) == fields:
+                return
+            rows = list(reader)
+        tmp = self.summary_path.with_suffix(".tmp")
+        with tmp.open("w", encoding="utf-8", newline="") as fh:
+            w = csv.DictWriter(fh, fieldnames=fields, extrasaction="ignore")
+            w.writeheader()
+            w.writerows(rows)
+        tmp.replace(self.summary_path)

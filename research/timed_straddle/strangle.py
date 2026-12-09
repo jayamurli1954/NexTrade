@@ -11,6 +11,11 @@ Per day:
      matches the surviving short leg's current premium (or ``target_premium`` if none survives),
      up to ``max_adjustments`` re-entries per day. Optional stop-to-cost on the survivor.
   4. Position MTM target / max loss, then hard time exit.
+
+   IMPORTANT: Re-entries can be cost-negative. Backtest (Dec 2026) showed that a leg's
+   round-trip cost (bid/ask slippage, flat per-order brokerage, STT on the sell premium,
+   exchange charges and GST) often exceeds the expected re-entry profit. Use paper lane max_adjustments=0 for now.
+   Re-enable only after re-validating edge > cost in current market regime.
 """
 
 from __future__ import annotations
