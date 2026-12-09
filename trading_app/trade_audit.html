@@ -11,7 +11,7 @@
     --green-soft: #e8f6ee; --red-soft: #fdecec; --chip: #eef1f6; --shadow: 0 1px 2px rgba(16,24,40,.05);
     --candle-up: #16a34a; --candle-down: #dc2626; --ema9: #d97706; --ema21: #2563eb;
   }
-  body.dark {
+  html.dark {
     --bg: #0b1220; --panel: #111a2c; --line: #23304a; --text: #e5e7eb; --muted: #94a3b8;
     --accent: #60a5fa; --accent-soft: #15233d; --green: #4ade80; --red: #f87171;
     --green-soft: #0f2a1c; --red-soft: #2c1414; --chip: #1b2740; --shadow: none;
@@ -146,14 +146,19 @@
 
   // ---------- theme
   function setTheme(dark) {
-    document.body.classList.toggle('dark', dark);
+    document.documentElement.classList.toggle('dark', dark);
     $('theme').textContent = dark ? 'Light' : 'Dark';
-    try { localStorage.setItem('auditTheme', dark ? 'dark' : 'light'); } catch (e) {}
+    try { localStorage.setItem('nextradeTheme', dark ? 'dark' : 'light'); } catch (e) {}
     if (S.sel) drawChart(S.sel);
   }
-  $('theme').onclick = () => setTheme(!document.body.classList.contains('dark'));
-  let savedTheme = null; try { savedTheme = localStorage.getItem('auditTheme'); } catch (e) {}
-  setTheme(savedTheme ? savedTheme === 'dark' : params.get('embed') === '1');
+  $('theme').onclick = () => setTheme(!document.documentElement.classList.contains('dark'));
+  let savedTheme = null; try { savedTheme = localStorage.getItem('nextradeTheme'); } catch (e) {}
+  setTheme(savedTheme === 'dark');
+  window.addEventListener('storage', e => { if (e.key === 'nextradeTheme') {
+    document.documentElement.classList.toggle('dark', e.newValue === 'dark');
+    $('theme').textContent = e.newValue === 'dark' ? 'Light' : 'Dark'; if (S.sel) drawChart(S.sel); } });
+  // Inside the dashboard tab the header's theme switch is the dashboard's own.
+  if (params.get('embed') === '1' || window.self !== window.top) $('theme').style.display = 'none';
 
   // ---------- formatting
   const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
