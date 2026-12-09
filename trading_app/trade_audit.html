@@ -1,0 +1,455 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Trade Audit · NexTrade</title>
+<style>
+  :root {
+    --bg: #f4f6fb; --panel: #ffffff; --line: #e3e7ef; --text: #111827; --muted: #6b7280;
+    --accent: #2563eb; --accent-soft: #eaf1ff; --green: #15803d; --red: #b91c1c;
+    --green-soft: #e8f6ee; --red-soft: #fdecec; --chip: #eef1f6; --shadow: 0 1px 2px rgba(16,24,40,.05);
+    --candle-up: #16a34a; --candle-down: #dc2626; --ema9: #d97706; --ema21: #2563eb;
+  }
+  body.dark {
+    --bg: #0b1220; --panel: #111a2c; --line: #23304a; --text: #e5e7eb; --muted: #94a3b8;
+    --accent: #60a5fa; --accent-soft: #15233d; --green: #4ade80; --red: #f87171;
+    --green-soft: #0f2a1c; --red-soft: #2c1414; --chip: #1b2740; --shadow: none;
+    --candle-up: #22c55e; --candle-down: #ef4444; --ema9: #f59e0b; --ema21: #60a5fa;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.4 -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; }
+  .wrap { padding: 18px 22px 30px; max-width: 1500px; margin: 0 auto; }
+  header { display: flex; align-items: center; gap: 12px; margin-bottom: 16px; }
+  .logo { width: 38px; height: 38px; border-radius: 10px; background: var(--accent-soft); color: var(--accent);
+          display: grid; place-items: center; font-size: 19px; }
+  h1 { font-size: 18px; margin: 0; }
+  .sub { color: var(--muted); font-size: 12.5px; }
+  .grow { flex: 1; }
+  .pill { background: var(--chip); color: var(--muted); border-radius: 20px; padding: 6px 12px; font-size: 12px; }
+  button, select, input { font: inherit; color: var(--text); }
+  .btn { background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 7px 13px; cursor: pointer; }
+  .btn:hover { border-color: var(--accent); }
+  .panel { background: var(--panel); border: 1px solid var(--line); border-radius: 12px; box-shadow: var(--shadow); }
+  .filters { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-end; padding: 14px 16px; margin-bottom: 14px; }
+  .f label { display: block; font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 5px; }
+  .f select, .f input { background: var(--panel); border: 1px solid var(--line); border-radius: 7px; padding: 6px 8px; min-width: 96px; }
+  .f input[type=text] { width: 130px; }
+  .seg { display: inline-flex; background: var(--chip); border-radius: 8px; padding: 3px; }
+  .seg button { border: 0; background: transparent; padding: 5px 11px; border-radius: 6px; cursor: pointer; color: var(--muted); }
+  .seg button.on { background: var(--accent); color: #fff; }
+  .kpis { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .kpi { padding: 13px 15px; }
+  .kpi .t { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); }
+  .kpi .v { font-size: 24px; font-weight: 600; margin: 4px 0 2px; }
+  .kpi .s { font-size: 12px; color: var(--muted); }
+  .pos { color: var(--green); } .neg { color: var(--red); }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin-bottom: 14px; }
+  .card { padding: 12px 14px 8px; cursor: pointer; }
+  .card.on { border-color: var(--accent); background: var(--accent-soft); }
+  .card .top { display: flex; justify-content: space-between; font-weight: 600; }
+  .card .meta { font-size: 12px; color: var(--muted); margin: 2px 0 4px; }
+  .card svg { width: 100%; height: 46px; display: block; }
+  .main { display: grid; grid-template-columns: 330px 1fr; gap: 14px; align-items: start; }
+  .list { max-height: 720px; display: flex; flex-direction: column; }
+  .list .head { display: flex; justify-content: space-between; align-items: center; padding: 11px 14px; border-bottom: 1px solid var(--line); font-weight: 600; }
+  .list .head span { font-weight: 400; color: var(--muted); font-size: 12px; }
+  .list .body { overflow-y: auto; }
+  .day { padding: 7px 14px; font-size: 11px; letter-spacing: .05em; text-transform: uppercase; color: var(--muted); background: var(--bg); border-bottom: 1px solid var(--line); position: sticky; top: 0; }
+  .row { display: grid; grid-template-columns: 46px 1fr auto; gap: 8px; padding: 9px 14px; border-bottom: 1px solid var(--line); cursor: pointer; border-left: 3px solid transparent; }
+  .row:hover { background: var(--accent-soft); }
+  .row.sel { background: var(--accent-soft); border-left-color: var(--accent); }
+  .row .tm { color: var(--muted); font-size: 12.5px; }
+  .row > div { min-width: 0; }
+  .row .pl { white-space: nowrap; }
+  .row .nm { font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row .ln { font-size: 11.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .row .pl { font-weight: 600; text-align: right; }
+  .tag { display: inline-block; border-radius: 10px; padding: 1px 8px; font-size: 11px; background: var(--chip); color: var(--muted); margin: 0 4px 3px 0; }
+  .tag.buy { background: var(--green-soft); color: var(--green); } .tag.sell { background: var(--red-soft); color: var(--red); }
+  .more { padding: 10px; text-align: center; }
+  .detail { padding: 14px 16px; margin-bottom: 14px; }
+  .dgrid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px 18px; }
+  .dgrid .k { font-size: 10.5px; letter-spacing: .06em; text-transform: uppercase; color: var(--muted); margin-bottom: 3px; }
+  .dgrid .val { font-weight: 500; word-break: break-word; }
+  .extra { margin-top: 12px; padding-top: 10px; border-top: 1px dashed var(--line); font-size: 12.5px; color: var(--muted); display: flex; flex-wrap: wrap; gap: 4px 18px; }
+  .extra b { color: var(--text); font-weight: 500; }
+  .chart { padding: 12px 14px; }
+  .chart .ch { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 600; }
+  .legend { font-weight: 400; font-size: 12px; color: var(--muted); display: flex; gap: 12px; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; margin-right: 4px; }
+  #chart svg { width: 100%; height: 360px; display: block; }
+  .note { color: var(--muted); font-size: 12px; margin: 0 2px 12px; }
+  .empty { padding: 30px; text-align: center; color: var(--muted); }
+  @media (max-width: 1100px) { .kpis { grid-template-columns: repeat(3, 1fr); } .main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div class="logo">📈</div>
+    <div>
+      <h1 id="title">Trade Audit</h1>
+      <div class="sub" id="subtitle">NexTrade · trades &amp; backtests</div>
+    </div>
+    <div class="grow"></div>
+    <span class="pill" id="range">—</span>
+    <select class="btn" id="source" title="Which trades"></select>
+    <button class="btn" id="reload" title="Reload from disk">Recompute</button>
+    <button class="btn" id="theme">Dark</button>
+  </header>
+
+  <div class="panel filters" id="filters">
+    <div class="f"><label>Mode</label><select id="f-mode"></select></div>
+    <div class="f"><label>Entry from</label><select id="f-from"></select></div>
+    <div class="f"><label>Cutoff</label><select id="f-cut"></select></div>
+    <div class="f"><label>Outcome</label><select id="f-out"><option value="">All</option><option value="win">Wins</option><option value="loss">Losses</option></select></div>
+    <div class="f"><label>Exit reason</label><select id="f-exit"></select></div>
+    <div class="f"><label>Tag</label><select id="f-tag"></select></div>
+    <div class="f"><label>Direction</label><select id="f-dir"></select></div>
+    <div class="f"><label>Symbol</label><input type="text" id="f-sym" placeholder="e.g. TITAN"></div>
+    <div class="f"><label>From</label><input type="date" id="f-d1"></div>
+    <div class="f"><label>To</label><input type="date" id="f-d2"></div>
+    <div class="f"><button class="btn" id="reset">Reset</button></div>
+  </div>
+
+  <div class="note" id="note"></div>
+  <div class="kpis" id="kpis"></div>
+  <div class="cards" id="cards"></div>
+
+  <div class="main">
+    <div class="panel list">
+      <div class="head"><div>Trades <span id="count"></span></div><span>↑ ↓ navigate</span></div>
+      <div class="body" id="list"></div>
+    </div>
+    <div>
+      <div class="panel detail" id="detail"><div class="empty">Select a trade</div></div>
+      <div class="panel chart">
+        <div class="ch"><span id="chart-title">Chart</span>
+          <span class="legend"><span><span class="dot" style="background:var(--ema9)"></span>EMA 9</span>
+            <span><span class="dot" style="background:var(--ema21)"></span>EMA 21</span>
+            <span><span class="dot" style="background:var(--green)"></span>Entry</span>
+            <span><span class="dot" style="background:var(--red)"></span>Exit</span></span></div>
+        <div id="chart"><div class="empty">—</div></div>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+(function () {
+  const $ = id => document.getElementById(id);
+  const S = { source: 'equity', data: null, mode: '', sel: null, shown: 300, rows: [] };
+  const params = new URLSearchParams(location.search);
+  if (params.get('source')) S.source = params.get('source');
+
+  // ---------- theme
+  function setTheme(dark) {
+    document.body.classList.toggle('dark', dark);
+    $('theme').textContent = dark ? 'Light' : 'Dark';
+    try { localStorage.setItem('auditTheme', dark ? 'dark' : 'light'); } catch (e) {}
+    if (S.sel) drawChart(S.sel);
+  }
+  $('theme').onclick = () => setTheme(!document.body.classList.contains('dark'));
+  let savedTheme = null; try { savedTheme = localStorage.getItem('auditTheme'); } catch (e) {}
+  setTheme(savedTheme ? savedTheme === 'dark' : params.get('embed') === '1');
+
+  // ---------- formatting
+  const esc = v => String(v == null ? '' : v).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const inr = (v, sign) => {
+    if (v == null || !isFinite(v)) return '—';
+    const s = Math.abs(v).toLocaleString('en-IN', { maximumFractionDigits: 2, minimumFractionDigits: Math.abs(v) < 1000 ? 2 : 0 });
+    return (v < 0 ? '-' : (sign ? '+' : '')) + '₹' + s;
+  };
+  const cls = v => v > 0 ? 'pos' : v < 0 ? 'neg' : '';
+  const num = (v, d) => (v == null || !isFinite(v)) ? '—' : Number(v).toLocaleString('en-IN', { maximumFractionDigits: d == null ? 2 : d });
+  const dayLabel = d => { const x = new Date(d + 'T00:00:00'); return x.toLocaleDateString('en-GB', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' }); };
+
+  // ---------- data model
+  function eff(r, mode) {
+    if (!r.variants) return r;
+    const v = r.variants[mode] || r.variants[Object.keys(r.variants)[0]];
+    return Object.assign({}, r, {
+      group: mode, net: v.net, exit: v.exit, exit_reason: v.exit_reason, target: v.target,
+      strategy: 'ORB ' + mode.replace('Target ', ''), instrument: r.symbol, chart_symbol: r.symbol,
+      tags: r.tags.concat(v.vtags), gross: null, charges: null,
+      markers: [{ time: r.entry_time, price: r.entry, kind: 'entry', label: 'BUY ' + r.entry }],
+      levels: [{ price: r.stop, label: 'Stop (OR mid)', kind: 'stop' }, { price: v.target, label: mode, kind: 'target' }],
+      detail: { 'Stop width': (r.risk_pct != null ? r.risk_pct.toFixed(2) + '%' : '—'), 'R after charges': v.r,
+                'ATR used at entry': (r.atr_used != null ? r.atr_used + '%' : '—') },
+    });
+  }
+  const hasVariants = () => S.data && S.data.rows.length && !!S.data.rows[0].variants;
+
+  function passes(r, ignoreMode) {
+    const f = S.f;
+    if (!ignoreMode && !hasVariants() && S.mode && r.group !== S.mode) return false;
+    const t = r.entry_time || '';
+    if (f.from && t && t < f.from) return false;
+    if (f.cut && t && t > f.cut) return false;
+    if (f.out === 'win' && !(r.net > 0)) return false;
+    if (f.out === 'loss' && !(r.net <= 0)) return false;
+    if (f.exit && r.exit_reason !== f.exit) return false;
+    if (f.tag && !(r.tags || []).includes(f.tag)) return false;
+    if (f.dir && r.direction !== f.dir) return false;
+    if (f.sym && !String(r.symbol + ' ' + (r.instrument || '')).toUpperCase().includes(f.sym)) return false;
+    if (f.d1 && r.date < f.d1) return false;
+    if (f.d2 && r.date > f.d2) return false;
+    return true;
+  }
+
+  function stats(rows) {
+    let wins = 0, losses = 0, net = 0, gross = 0, charges = 0, haveGross = false, gw = 0, gl = 0;
+    let peak = 0, cum = 0, dd = 0; const curve = [];
+    for (const r of rows) {
+      const n = r.net || 0;
+      net += n; cum += n; curve.push(cum);
+      if (cum > peak) peak = cum; if (peak - cum > dd) dd = peak - cum;
+      if (n > 0) { wins++; gw += n; } else { losses++; gl += -n; }
+      if (r.gross != null) { haveGross = true; gross += r.gross; charges += (r.charges || 0); }
+    }
+    const n = rows.length;
+    return { n, wins, losses, net, gross: haveGross ? gross : null, charges: haveGross ? charges : null,
+             winRate: n ? wins / n * 100 : 0, exp: n ? net / n : 0, dd, curve,
+             pf: gl > 0 ? gw / gl : (gw > 0 ? Infinity : 0),
+             payoff: (wins && losses) ? (gw / wins) / (gl / losses) : null };
+  }
+
+  // ---------- filters
+  function times() {
+    const out = []; for (let m = 9 * 60 + 15; m <= 15 * 60 + 25; m += 15) out.push(String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0'));
+    return out;
+  }
+  function fillSelect(el, values, allLabel, keep) {
+    const cur = keep ? el.value : '';
+    el.innerHTML = (allLabel != null ? `<option value="">${esc(allLabel)}</option>` : '') + values.map(v => `<option value="${esc(v)}">${esc(v)}</option>`).join('');
+    if (keep && [...el.options].some(o => o.value === cur)) el.value = cur;
+  }
+  function readFilters() {
+    S.f = { from: $('f-from').value, cut: $('f-cut').value, out: $('f-out').value, exit: $('f-exit').value,
+            tag: $('f-tag').value, dir: $('f-dir').value, sym: $('f-sym').value.trim().toUpperCase(),
+            d1: $('f-d1').value, d2: $('f-d2').value };
+    S.mode = $('f-mode').value;
+  }
+  function setupFilters() {
+    const d = S.data, groups = d.groups;
+    const modeOpts = hasVariants() ? groups : groups;
+    $('f-mode').innerHTML = (hasVariants() ? '' : '<option value="">All strategies</option>') + modeOpts.map(g => `<option value="${esc(g)}">${esc(g)}</option>`).join('');
+    const sample = d.rows.map(r => eff(r, hasVariants() ? groups[0] : null));
+    const all = hasVariants() ? d.rows.flatMap(r => groups.map(g => eff(r, g))) : sample;
+    fillSelect($('f-from'), times(), 'Any');
+    fillSelect($('f-cut'), times(), 'Any');
+    fillSelect($('f-exit'), [...new Set(all.map(r => r.exit_reason).filter(Boolean))].sort(), 'All');
+    fillSelect($('f-tag'), [...new Set(all.flatMap(r => r.tags || []))].sort(), 'Any');
+    const dirs = [...new Set(sample.map(r => r.direction).filter(Boolean))];
+    fillSelect($('f-dir'), dirs, 'Any');
+    $('f-dir').parentElement.style.display = dirs.length > 1 ? '' : 'none';
+    $('f-sym').value = ''; $('f-d1').value = ''; $('f-d2').value = ''; $('f-out').value = '';
+    const dates = d.rows.map(r => r.date).filter(Boolean).sort();
+    $('range').textContent = dates.length ? `Data ${dates[0]} → ${dates[dates.length - 1]}` : 'No data';
+    $('note').textContent = d.note || '';
+    $('title').textContent = d.label;
+    readFilters();
+  }
+  ['f-mode', 'f-from', 'f-cut', 'f-out', 'f-exit', 'f-tag', 'f-dir', 'f-d1', 'f-d2'].forEach(id => $(id).addEventListener('change', () => { S.shown = 300; render(); }));
+  let symTimer = null;
+  $('f-sym').addEventListener('input', () => { clearTimeout(symTimer); symTimer = setTimeout(() => { S.shown = 300; render(); }, 250); });
+  $('reset').onclick = () => { setupFilters(); S.shown = 300; render(); };
+
+  // ---------- rendering
+  function spark(curve, w, h) {
+    if (curve.length < 2) return `<svg viewBox="0 0 ${w} ${h}"></svg>`;
+    const pts = [0].concat(curve), mn = Math.min(...pts), mx = Math.max(...pts), span = (mx - mn) || 1;
+    const step = pts.length > 600 ? Math.ceil(pts.length / 600) : 1;
+    let d = '';
+    for (let i = 0; i < pts.length; i += step) {
+      const x = i / (pts.length - 1) * w, y = h - 3 - (pts[i] - mn) / span * (h - 6);
+      d += (d ? 'L' : 'M') + x.toFixed(1) + ' ' + y.toFixed(1);
+    }
+    const last = pts[pts.length - 1], zero = h - 3 - (0 - mn) / span * (h - 6);
+    const col = last >= 0 ? 'var(--green)' : 'var(--red)';
+    return `<svg viewBox="0 0 ${w} ${h}" preserveAspectRatio="none"><line x1="0" x2="${w}" y1="${zero}" y2="${zero}" stroke="var(--line)" stroke-dasharray="3 3"/><path d="${d}" fill="none" stroke="${col}" stroke-width="1.6" vector-effect="non-scaling-stroke"/></svg>`;
+  }
+
+  function render() {
+    readFilters();
+    const d = S.data, groups = d.groups;
+    // cards: one per group under the current filters (mode ignored)
+    const cardHtml = groups.map(g => {
+      const rows = d.rows.map(r => eff(r, g)).filter(r => (hasVariants() || r.group === g) && passes(r, true));
+      const st = stats(rows);
+      const on = S.mode === g ? ' on' : '';
+      return `<div class="panel card${on}" data-g="${esc(g)}"><div class="top"><span>${esc(g)}</span><span class="${cls(st.net)}">${inr(st.net, true)}</span></div>
+        <div class="meta">${st.n} trades · Win ${st.winRate.toFixed(1)}% · PF ${isFinite(st.pf) ? st.pf.toFixed(2) : '∞'} · Max DD ${inr(st.dd)}</div>${spark(st.curve, 300, 46)}</div>`;
+    }).join('');
+    $('cards').innerHTML = cardHtml;
+    $('cards').querySelectorAll('.card').forEach(c => c.onclick = () => {
+      const g = c.dataset.g; $('f-mode').value = (S.mode === g && !hasVariants()) ? '' : g; S.shown = 300; render();
+    });
+
+    const mode = hasVariants() ? (S.mode || groups[0]) : S.mode;
+    const rows = d.rows.map(r => eff(r, mode)).filter(r => passes(r, false));
+    S.rows = rows;
+    const st = stats(rows);
+    if (S.sel && !rows.some(r => r.id === S.sel.id)) S.sel = null;
+    if (!S.sel && rows.length) S.sel = rows[rows.length - 1];
+    const sel = S.sel;
+    const grossTxt = st.gross != null
+      ? `<div class="v ${cls(st.gross)}">${inr(st.gross, true)}</div><div class="s">Charges ${inr(st.charges)}</div>`
+      : `<div class="v">—</div><div class="s">Net already after charges</div>`;
+    $('kpis').innerHTML = `
+      <div class="panel kpi"><div class="t">Total trades</div><div class="v">${st.n.toLocaleString('en-IN')}</div><div class="s">${st.wins} wins · ${st.losses} losses</div></div>
+      <div class="panel kpi"><div class="t">Win rate</div><div class="v">${st.winRate.toFixed(2)}%</div><div class="s">Expectancy ${inr(st.exp)} / trade</div></div>
+      <div class="panel kpi"><div class="t">Net P&amp;L</div><div class="v ${cls(st.net)}">${inr(st.net, true)}</div><div class="s">Max DD ${inr(st.dd)}</div></div>
+      <div class="panel kpi"><div class="t">Gross P&amp;L</div>${grossTxt}</div>
+      <div class="panel kpi"><div class="t">Profit factor</div><div class="v">${isFinite(st.pf) ? st.pf.toFixed(2) : '∞'}</div><div class="s">Payoff ratio ${st.payoff != null ? st.payoff.toFixed(2) : '—'}</div></div>
+      <div class="panel kpi"><div class="t">Selected trade</div><div class="v ${sel ? cls(sel.net) : ''}">${sel ? inr(sel.net, true) : '—'}</div><div class="s">${sel ? esc(sel.date + ' ' + (sel.entry_time || '')) : ''}</div></div>`;
+    renderList();
+    renderDetail();
+  }
+
+  function renderList() {
+    const rows = S.rows;
+    $('count').textContent = `(${rows.length.toLocaleString('en-IN')})`;
+    if (!rows.length) { $('list').innerHTML = '<div class="empty">No trades match these filters</div>'; return; }
+    const newestFirst = rows.slice().reverse().slice(0, S.shown);
+    let html = '', lastDay = null;
+    for (const r of newestFirst) {
+      if (r.date !== lastDay) { html += `<div class="day">${esc(dayLabel(r.date))}</div>`; lastDay = r.date; }
+      const dcls = r.direction === 'BUY' ? 'buy' : 'sell';
+      const ln = `→ ${r.exit_time || ''} ${r.exit_reason || ''}${r.group && !hasVariants() ? ' · ' + r.group : ''}`;
+      html += `<div class="row${S.sel && S.sel.id === r.id ? ' sel' : ''}" data-id="${esc(r.id)}">
+        <div class="tm">${esc(r.entry_time || '—')}</div>
+        <div><div class="nm">${esc(r.instrument && r.instrument.length < 28 ? r.instrument : r.symbol)} <span class="tag ${dcls}">${esc(r.direction)}</span></div><div class="ln">${esc(ln)}</div></div>
+        <div class="pl ${cls(r.net)}">${inr(r.net, true)}</div></div>`;
+    }
+    if (rows.length > S.shown) html += `<div class="more"><button class="btn" id="more">Show ${Math.min(300, rows.length - S.shown)} more (${(rows.length - S.shown).toLocaleString('en-IN')} left)</button></div>`;
+    $('list').innerHTML = html;
+    $('list').querySelectorAll('.row').forEach(el => el.onclick = () => select(el.dataset.id));
+    const m = $('more'); if (m) m.onclick = () => { S.shown += 300; renderList(); };
+  }
+
+  function select(id, scroll) {
+    const r = S.rows.find(x => x.id === id); if (!r) return;
+    S.sel = r;
+    $('list').querySelectorAll('.row').forEach(el => el.classList.toggle('sel', el.dataset.id === id));
+    if (scroll) { const el = $('list').querySelector(`.row[data-id="${CSS.escape(id)}"]`); if (el) el.scrollIntoView({ block: 'nearest' }); }
+    const k = $('kpis').lastElementChild;
+    if (k) k.innerHTML = `<div class="t">Selected trade</div><div class="v ${cls(r.net)}">${inr(r.net, true)}</div><div class="s">${esc(r.date + ' ' + (r.entry_time || ''))}</div>`;
+    renderDetail();
+  }
+
+  document.addEventListener('keydown', e => {
+    if (!['ArrowUp', 'ArrowDown'].includes(e.key) || ['INPUT', 'SELECT'].includes(document.activeElement.tagName)) return;
+    const order = S.rows.slice().reverse().slice(0, S.shown);
+    const i = order.findIndex(r => S.sel && r.id === S.sel.id);
+    const j = e.key === 'ArrowDown' ? Math.min(order.length - 1, i + 1) : Math.max(0, i - 1);
+    if (order[j]) { e.preventDefault(); select(order[j].id, true); }
+  });
+
+  function renderDetail() {
+    const r = S.sel;
+    if (!r) { $('detail').innerHTML = '<div class="empty">Select a trade</div>'; $('chart').innerHTML = '<div class="empty">—</div>'; return; }
+    const dcls = r.direction === 'BUY' ? 'buy' : 'sell';
+    const ee = (a, b) => `${a == null ? '—' : num(a)} → ${b == null ? '—' : num(b)}`;
+    const extra = Object.entries(r.detail || {}).map(([k, v]) => `<span>${esc(k)}: <b>${esc(v == null ? '—' : v)}</b></span>`).join('');
+    $('detail').innerHTML = `<div class="dgrid">
+      <div><div class="k">Symbol</div><div class="val">${esc(r.symbol)}</div></div>
+      <div><div class="k">Direction</div><div class="val"><span class="tag ${dcls}">${esc(r.direction)}</span> ${esc(r.strategy || '')}</div></div>
+      <div><div class="k">${S.source === 'options' ? 'Spot entry → exit' : 'Entry → exit'}</div><div class="val">${ee(r.entry, r.exit)}</div></div>
+      <div><div class="k">Time</div><div class="val">${esc(r.entry_time || '—')} → ${esc(r.exit_time || '—')}</div></div>
+      <div><div class="k">Date</div><div class="val">${esc(r.date)}</div></div>
+      <div><div class="k">Exit reason</div><div class="val">${esc(r.exit_reason || '—')}</div></div>
+      <div><div class="k">Qty</div><div class="val">${r.qty == null ? '—' : num(r.qty, 0)}</div></div>
+      <div><div class="k">Net P&amp;L</div><div class="val ${cls(r.net)}">${inr(r.net, true)}${r.charges != null ? ` <span class="sub">(charges ${inr(r.charges)})</span>` : ''}</div></div>
+      <div style="grid-column: span 2"><div class="k">Flags</div><div class="val">${(r.tags || []).map(t => `<span class="tag">${esc(t)}</span>`).join('') || '—'}</div></div>
+      ${r.instrument && r.instrument !== r.symbol ? `<div style="grid-column: 1 / -1"><div class="k">Instrument / legs</div><div class="val">${esc(r.instrument)}</div></div>` : ''}
+    </div>${extra ? `<div class="extra">${extra}</div>` : ''}`;
+    drawChart(r);
+  }
+
+  // ---------- chart
+  const barCache = {};
+  function ema(vals, n) { const k = 2 / (n + 1); let e = null; return vals.map(v => (e = e == null ? v : v * k + e * (1 - k))); }
+  async function drawChart(r) {
+    const key = (r.chart_symbol || r.symbol) + '|' + r.date;
+    $('chart-title').textContent = `${r.chart_symbol || r.symbol} · 5-minute bars · ${r.date}`;
+    let data = barCache[key];
+    if (!data) {
+      $('chart').innerHTML = '<div class="empty">Loading bars…</div>';
+      try { data = await (await fetch(`/api/trade_audit/bars?symbol=${encodeURIComponent(r.chart_symbol || r.symbol)}&date=${r.date}`)).json(); }
+      catch (e) { data = { bars: [], error: String(e) }; }
+      barCache[key] = data;
+    }
+    if (S.sel !== r) return;
+    const bars = data.bars || [];
+    if (!bars.length) { $('chart').innerHTML = `<div class="empty">${esc(data.error || 'No bars')}</div>`; return; }
+    const W = 900, H = 360, L = 8, R = 64, T = 10, B = 24;
+    const lv = (r.levels || []).map(x => x.price).filter(v => v != null);
+    const mk = (r.markers || []).map(x => x.price).filter(v => v != null);
+    const lo = Math.min(...bars.map(b => b.l), ...lv, ...mk), hi = Math.max(...bars.map(b => b.h), ...lv, ...mk);
+    const pad = (hi - lo) * 0.06 || 1, ymin = lo - pad, ymax = hi + pad;
+    const y = v => T + (ymax - v) / (ymax - ymin) * (H - T - B);
+    const cw = (W - L - R) / bars.length, x = i => L + i * cw + cw / 2;
+    const idx = {}; bars.forEach((b, i) => idx[b.t] = i);
+    const atIdx = t => { if (!t) return null; if (idx[t] != null) return idx[t];
+      const [h, m] = t.split(':').map(Number); const s = `${String(h).padStart(2, '0')}:${String(m - m % 5).padStart(2, '0')}`; return idx[s] != null ? idx[s] : null; };
+    let g = '';
+    // grid + price axis
+    for (let k = 0; k <= 5; k++) {
+      const v = ymin + (ymax - ymin) * k / 5, yy = y(v);
+      g += `<line x1="${L}" x2="${W - R}" y1="${yy}" y2="${yy}" stroke="var(--line)"/><text x="${W - R + 6}" y="${yy + 4}" font-size="11" fill="var(--muted)">${num(v, v > 1000 ? 0 : 2)}</text>`;
+    }
+    bars.forEach((b, i) => { if (b.t.endsWith(':00') || b.t === '09:15') g += `<text x="${x(i)}" y="${H - 6}" font-size="10.5" fill="var(--muted)" text-anchor="middle">${b.t}</text>`; });
+    // candles
+    bars.forEach((b, i) => {
+      const up = b.c >= b.o, col = up ? 'var(--candle-up)' : 'var(--candle-down)';
+      const bw = Math.max(1.5, cw * 0.62), top = y(Math.max(b.o, b.c)), bot = y(Math.min(b.o, b.c));
+      g += `<line x1="${x(i)}" x2="${x(i)}" y1="${y(b.h)}" y2="${y(b.l)}" stroke="${col}"/><rect x="${x(i) - bw / 2}" y="${top}" width="${bw}" height="${Math.max(1, bot - top)}" fill="${col}"/>`;
+    });
+    // EMAs
+    const closes = bars.map(b => b.c);
+    for (const [n, col] of [[9, 'var(--ema9)'], [21, 'var(--ema21)']]) {
+      const e = ema(closes, n);
+      g += `<path d="${e.map((v, i) => (i ? 'L' : 'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join('')}" fill="none" stroke="${col}" stroke-width="1.4"/>`;
+    }
+    // levels
+    for (const l of (r.levels || [])) {
+      if (l.price == null) continue;
+      const col = l.kind === 'stop' ? 'var(--red)' : 'var(--green)';
+      g += `<line x1="${L}" x2="${W - R}" y1="${y(l.price)}" y2="${y(l.price)}" stroke="${col}" stroke-dasharray="5 4" opacity=".8"/><text x="${L + 4}" y="${y(l.price) - 4}" font-size="11" fill="${col}">${esc(l.label)} ${num(l.price)}</text>`;
+    }
+    // markers
+    for (const m of (r.markers || [])) {
+      const i = atIdx(m.time); if (i == null || m.price == null) continue;
+      const cx = x(i), cy = y(m.price), entry = m.kind === 'entry', col = entry ? 'var(--green)' : 'var(--red)';
+      g += `<circle cx="${cx}" cy="${cy}" r="5.5" fill="${col}" stroke="var(--panel)" stroke-width="2"><title>${esc(m.time + ' ' + m.label)}</title></circle>`;
+    }
+    $('chart').innerHTML = `<svg viewBox="0 0 ${W} ${H}">${g}</svg>`;
+  }
+
+  // ---------- load
+  async function load(source) {
+    S.source = source; S.sel = null; S.shown = 300;
+    $('list').innerHTML = '<div class="empty">Loading…</div>';
+    try {
+      const res = await fetch('/api/trade_audit?source=' + encodeURIComponent(source));
+      S.data = await res.json();
+      if (S.data.error) throw new Error(S.data.error);
+    } catch (e) {
+      $('list').innerHTML = `<div class="empty">Could not load trades: ${esc(e.message || e)}</div>`; return;
+    }
+    const srcSel = $('source');
+    srcSel.innerHTML = Object.entries(S.data.sources).map(([k, v]) => `<option value="${k}">${esc(v)}</option>`).join('');
+    srcSel.value = source;
+    setupFilters();
+    render();
+  }
+  $('source').onchange = () => load($('source').value);
+  $('reload').onclick = () => load(S.source);
+  load(S.source);
+})();
+</script>
+</body>
+</html>

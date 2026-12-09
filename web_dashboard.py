@@ -1784,6 +1784,44 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
             self.wfile.write(render_terminal_html().encode("utf-8"))
             return
 
+        # Trade audit page: equity paper, options paper and ORB backtest trades (read-only)
+        if path in ("/audit", "/audit.html"):
+            from trading_app import trade_audit
+
+            self._set_html_headers()
+            self.wfile.write(trade_audit.render_page().encode("utf-8"))
+            return
+
+        if path == "/api/trade_audit":
+            from trading_app import trade_audit
+            import gzip as _gzip
+
+            src = (parse_qs(parsed.query).get("source") or ["equity"])[0]
+            try:
+                body = json.dumps(trade_audit.load(src), separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+                code = 200
+            except ValueError as exc:
+                body, code = json.dumps({"error": str(exc)}).encode("utf-8"), 400
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            if "gzip" in (self.headers.get("Accept-Encoding") or "") and len(body) > 2048:
+                body = _gzip.compress(body, 5)
+                self.send_header("Content-Encoding", "gzip")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+
+        if path == "/api/trade_audit/bars":
+            from trading_app import trade_audit
+
+            q = parse_qs(parsed.query)
+            self._set_json_headers(200)
+            out = trade_audit.day_bars((q.get("symbol") or [""])[0], (q.get("date") or [""])[0])
+            self.wfile.write(json.dumps(out).encode("utf-8"))
+            return
+
         # OPT-PAPER: options paper lane page + status (paper only, no broker orders)
         if path in ("/options", "/options.html"):
             from trading_app.options_paper.service import render_options_html
@@ -3420,6 +3458,7 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
         <button class="tab-btn" onclick="showTab(event, 'tab-journal')" id="btn-tab-journal">📜 History & Journal (7J)</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-premarket')">🌅 Pre-Market Brief</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-settings')">⚙️ Settings</button>
+        <button class="tab-btn" onclick="showTab(event, 'tab-audit')" id="btn-tab-audit">🧾 Trade Audit</button>
         <button class="tab-btn" onclick="showTab(event, 'tab-control')" style="margin-left: auto; color: var(--accent-amber);">🛡️ Control Plane & Invariants</button>
     </div>
 
@@ -3926,6 +3965,12 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
 
     <!-- TAB 8: JOURNAL (7J) -->
     <!-- OPT-PAPER: options paper lane page embedded as a tab (loaded on first open) -->
+    <div id="tab-audit" class="tab-content">
+        <div style="text-align:right;margin-bottom:6px;"><a href="/audit" target="_blank" style="color:#94a3b8;font-size:12px;">Open in its own window ↗</a></div>
+        <iframe id="audit-frame" title="Trade Audit" data-src="/audit?embed=1"
+            style="width:100%; height:calc(100vh - 230px); min-height:820px; border:0; border-radius:10px; background:transparent;"></iframe>
+    </div>
+
     <div id="tab-options" class="tab-content">
         <iframe id="options-frame" title="Options Paper" data-src="/options?embed=1"
             style="width:100%; height:calc(100vh - 230px); min-height:720px; border:0; border-radius:10px; background:transparent;"></iframe>
@@ -4050,6 +4095,10 @@ HTML_UNIFIED_APP = """<!DOCTYPE html>
             if (tabId === 'tab-journal') fetchJournal();
             if (tabId === 'tab-paper' || tabId === 'tab-positions') fetchPositions();
             if (tabId === 'tab-premarket') fetchPremarket();
+            if (tabId === 'tab-audit') {
+                const af = document.getElementById('audit-frame');
+                if (af && !af.getAttribute('src')) af.setAttribute('src', af.dataset.src);
+            }
             if (tabId === 'tab-options') {
                 const fr = document.getElementById('options-frame');
                 if (fr && !fr.getAttribute('src')) fr.setAttribute('src', fr.dataset.src);
