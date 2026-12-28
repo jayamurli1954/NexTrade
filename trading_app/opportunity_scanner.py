@@ -183,8 +183,19 @@ def _is_recent_candle(last_date, today=None) -> bool:
     return gap <= _MAX_STALE_BUSINESS_DAYS
 
 
+def _completed_candles(df, column: str):
+    """
+    Drop today's candle. During the session it holds only the volume and range so far, which
+    reads as a dead day and hid most signals; the live price already covers today.
+    """
+    import pandas as pd
+
+    dates = pd.to_datetime(df[column], errors="coerce").dt.date
+    return df[dates < _today_ist_date()]
+
+
 def _read_daily_csv(path: str, period_days: int):
-    """Read a daily OHLCV CSV; returns (bars_df, last_date) or (None, None)."""
+    """Read completed daily OHLCV candles; returns (bars_df, last_date) or (None, None)."""
     import pandas as pd
 
     df = pd.read_csv(path)
@@ -198,6 +209,7 @@ def _read_daily_csv(path: str, period_days: int):
     for col in need:
         df[col] = pd.to_numeric(df[col], errors="coerce")
     df = df.dropna(subset=["date", "open", "high", "low", "close"]).sort_values("date")
+    df = _completed_candles(df, "date")
     if len(df) < 30:
         return None, None
     take = max(int(period_days) or _DAILY_BARS, _DAILY_BARS)
@@ -383,6 +395,8 @@ class _AngelHistDataProvider:
             )
             if df is not None and not df.empty:
                 _save_scanner_daily_ohlc(symbol, df)
+                if "timestamp" in df.columns:
+                    df = _completed_candles(df, "timestamp")
                 df = df.tail(max(bars, _DAILY_BARS)).reset_index(drop=True)
             return df
         # Intraday (candidates only) — narrow lookback, rate-limit-safe path

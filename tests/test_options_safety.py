@@ -209,16 +209,26 @@ def test_mismatched_execution_journal_quarantines_position(tmp_path):
     assert s.s.legs[0].exit is None  # no guessed quantity or duplicate simulated fill
 
 
-def test_stop_limit_gap_triggers_without_false_fill_then_emergency_exit(tmp_path):
+def test_slipped_stop_closes_only_its_leg_and_day_continues(tmp_path):
+    clock=Clock(); hit=entered(tmp_path,clock,name="hit",sl_pct=25); other=entered(tmp_path,clock,name="other",sl_pct=150)
+    risk=safety(tmp_path,clock); start=clock()
+    class Gap(Source):
+        def fetch(self,nse,nfo):
+            call,put=(130,80) if self.clock()>=start+timedelta(seconds=10) else (100,100)
+            return {k:q for k,q in quotes(self.clock(),call=call,put=put).items() if k in set(nse+nfo)}
+    run_strategies([hit,other],Gap(clock),DAY,5,clock=clock,sleep=clock.sleep,safety=risk)
+    ce,pe=hit.s.legs[0],hit.s.legs[1]
+    assert (ce.exit,ce.exit_reason)==(130.25,"sl")  # filled past the 2% limit, at the market ask
+    assert pe.exit_reason=="time" and other.s.exit_reason=="time"
+    assert not risk.tripped
+    assert "protective_order_slipped" in hit.ledger.events_path.read_text(encoding="utf-8")
+
+
+def test_rejected_stop_exit_still_counts_as_unfilled(tmp_path):
     clock=Clock(); s=entered(tmp_path,clock,sl_pct=25)
-    s.protection_buffer_pct=2; s.arm_protection()
-    clock.sleep(5); q=quotes(clock(),call=200)
-    s.protective_tick(clock(),q)
-    assert s.protection_unfilled() and s.s.legs[0].exit is None
-    risk=safety(tmp_path,clock); risk.trip("protective_order_unfilled","simulated overnight gap")
-    s.force_close(q,clock(),"emergency_protective_order_unfilled")
-    assert s.done and s.s.legs[0].exit == 200.25
-    assert s.s.extra["protective_orders"][s.s.legs[0].symbol]["status"] == "CANCELLED"
+    s.protection_buffer_pct=2; s.arm_protection(); s.exit_execution=lambda leg,q,remaining,reason: 0
+    s.protective_tick(clock(),quotes(clock(),call=200))
+    assert s.protection_unfilled() and s.exit_pending and s.s.legs[0].exit is None
 
 
 def test_daily_loss_limit_and_no_duplicate_exit_for_closed_leg(tmp_path):

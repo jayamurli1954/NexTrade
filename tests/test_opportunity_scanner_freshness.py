@@ -79,6 +79,24 @@ class TestScannerFreshness(unittest.TestCase):
         self.assertEqual(sorted(asked), ["BAD", "NEW"])
         self.assertTrue(os.path.isfile(os.path.join(self.scanner, "NEW.csv")))
 
+    def test_todays_unfinished_candle_is_never_scored(self):
+        real_today = pd.Timestamp.now(tz="Asia/Kolkata").date()
+        with mock.patch.object(sc, "_today_ist_date", lambda: real_today):
+            last_done = (pd.Timestamp(real_today) - pd.offsets.BDay(1)).date()
+            days = list(pd.bdate_range(end=pd.Timestamp(last_done), periods=60)) + [pd.Timestamp(real_today)]
+            raw = pd.DataFrame({"timestamp": days, "open": 200.0, "high": 201.0, "low": 199.0,
+                                "close": [200.5] * 60 + [150.0], "volume": [500] * 60 + [3]})
+            conn = mock.Mock()
+            conn.get_historical.return_value = raw
+            provider = sc._AngelHistDataProvider(conn)
+            first = provider.get_historical("NEW", "NSE", period_days=50)   # straight from Angel
+            again = provider.get_historical("NEW", "NSE", period_days=50)   # from the saved file
+        self.assertEqual(conn.get_historical.call_count, 1)
+        for df in (first, again):
+            self.assertEqual(len(df), sc._DAILY_BARS)
+            self.assertEqual(float(df["close"].iloc[-1]), 200.5)
+            self.assertEqual(float(df["volume"].iloc[-1]), 500)
+
     def test_recent_candle_window(self):
         self.assertTrue(sc._is_recent_candle(date(2026, 12, 2), self.today))   # yesterday
         self.assertTrue(sc._is_recent_candle(date(2026, 12, 1), self.today))   # one holiday

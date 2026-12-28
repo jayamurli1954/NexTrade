@@ -416,8 +416,13 @@ class TimedStraddlePaper:
                 order["status"] = "TRIGGERED"
                 self.ledger.event("protective_order_triggered", symbol=leg.symbol, price=q.ltp)
                 self._persist()
-            if order["status"] != "TRIGGERED" or q.buy_price > order["limit"]:
+            if order["status"] != "TRIGGERED":
                 continue
+            if q.buy_price > order["limit"]:
+                # Price gapped past the limit: take the slippage on this leg at market rather
+                # than halting every strategy for the day.
+                self.ledger.event("protective_order_slipped", symbol=leg.symbol,
+                                  limit=order["limit"], price=q.buy_price)
             self._fill(leg, q, "BUY", 0, None, now, False, "sl")
             if leg.open:
                 self.defer_exit("protective_exit_incomplete")
