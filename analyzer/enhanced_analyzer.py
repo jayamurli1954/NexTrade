@@ -411,7 +411,7 @@ class EnhancedAnalyzer:
         try:
             try:
                 from trading_app.angel_rest_limiter import rest_in_cooldown
-                if rest_in_cooldown():
+                if rest_in_cooldown("historical"):
                     return None
             except Exception:
                 pass

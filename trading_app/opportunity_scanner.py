@@ -268,6 +268,61 @@ def _save_scanner_daily_ohlc(symbol: str, df) -> None:
         logger.debug("scanner OHLC save failed for %s: %s", symbol, exc)
 
 
+def _fetch_yahoo_daily(symbol: str):
+    """Daily candles from Yahoo in the shape ``_save_scanner_daily_ohlc`` expects, or None."""
+    import pandas as pd
+    from trading_app.breakout_checks import scan_module
+
+    scan = scan_module()
+    series = scan.parse_chart(scan.yahoo_get(scan.chart_path(scan.norm(symbol), "6mo", "1d")), symbol)
+    df = pd.DataFrame({name: series.get(key) for name, key in
+                       (("timestamp", "t"), ("open", "o"), ("high", "h"), ("low", "l"), ("close", "c"), ("volume", "v"))})
+    df = df.dropna().reset_index(drop=True)
+    if len(df) < 30:
+        return None
+    df["timestamp"] = pd.to_datetime(df["timestamp"], unit="s", utc=True).dt.tz_convert("Asia/Kolkata")
+    if not _is_recent_candle(df["timestamp"].iloc[-1].date()):
+        return None
+    return df
+
+
+def _prefetch_daily_ohlc(symbols: List[str]) -> int:
+    """
+    Fill today's candle cache from Yahoo for symbols that have none.
+
+    Angel refuses candle requests after a few symbols, which stretched a 105-stock scan past an
+    hour. Yahoo's NSE daily OHLC matched Angel's exactly when compared on 2026-12-28 (19 symbols).
+    Symbols that fail here still fall back to Angel in the scan.
+    """
+    from concurrent.futures import ThreadPoolExecutor
+
+    missing = [s for s in symbols if not _has_fresh_daily_ohlc(s)]
+    if not missing:
+        return 0
+    try:
+        from trading_app.breakout_checks import scan_module
+        scan_module()  # load once, before the threads need it
+    except Exception as exc:
+        logger.warning("Yahoo candle prefetch unavailable: %s", exc)
+        return 0
+
+    def one(sym: str) -> bool:
+        try:
+            df = _fetch_yahoo_daily(sym)
+            if df is None:
+                return False
+            _save_scanner_daily_ohlc(sym, df)
+            return _load_scanner_daily_ohlc(sym) is not None
+        except Exception as exc:
+            logger.debug("Yahoo candles failed for %s: %s", sym, exc)
+            return False
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        done = sum(pool.map(one, missing))
+    logger.info("Yahoo candle prefetch: %d/%d symbols", done, len(missing))
+    return done
+
+
 def _has_fresh_daily_ohlc(symbol: str) -> bool:
     return (
         _load_local_daily_ohlc(symbol) is not None
@@ -333,7 +388,7 @@ class _AngelHistDataProvider:
         # Intraday (candidates only) — narrow lookback, rate-limit-safe path
         try:
             from trading_app.angel_rest_limiter import rest_in_cooldown
-            if rest_in_cooldown():
+            if rest_in_cooldown("historical"):
                 return __import__("pandas").DataFrame()
         except Exception:
             pass
@@ -472,8 +527,8 @@ def _wait_rest_ready(max_wait_sec: float = 120.0) -> None:
     except Exception:
         return
     deadline = time.time() + float(max_wait_sec)
-    while rest_in_cooldown() and time.time() < deadline:
-        wait = float(rest_cooldown_remaining() or 0.0)
+    while rest_in_cooldown("historical") and time.time() < deadline:
+        wait = float(rest_cooldown_remaining("historical") or 0.0)
         _set_status(
             message=f"Waiting for Angel REST cooldown ({wait:.0f}s) before historical scan…",
         )
@@ -507,6 +562,10 @@ def run_scan_once(max_symbols: Optional[int] = None, *, scan_mode: str = "daily_
     symbols = [s for s in symbols if s and isinstance(s, str)]
     if max_symbols:
         symbols = symbols[: int(max_symbols)]
+
+    _set_status(state="scanning", message=f"Loading daily candles for {len(symbols)} symbols…",
+                symbols_total=len(symbols), symbols_done=0, scan_mode=scan_mode, error=None)
+    _prefetch_daily_ohlc(symbols)
 
     # Count only symbols whose daily candles are recent — a stale cache file is a miss.
     local_ready = sum(1 for s in symbols if _has_fresh_daily_ohlc(s))
@@ -566,8 +625,8 @@ def run_scan_once(max_symbols: Optional[int] = None, *, scan_mode: str = "daily_
     try:
         from trading_app.angel_rest_limiter import rest_in_cooldown, rest_cooldown_remaining
     except Exception:
-        rest_in_cooldown = lambda: False  # type: ignore
-        rest_cooldown_remaining = lambda: 0.0  # type: ignore
+        rest_in_cooldown = lambda *_: False  # type: ignore
+        rest_cooldown_remaining = lambda *_: 0.0  # type: ignore
 
     signals: List[Dict[str, Any]] = []
     symbols_done = 0
@@ -577,8 +636,8 @@ def run_scan_once(max_symbols: Optional[int] = None, *, scan_mode: str = "daily_
         time.sleep = _paced_sleep  # type: ignore
         for idx, sym in enumerate(symbols):
             # Local-primary scans barely touch Angel hist REST — don't abort on UI/other cooldowns.
-            if rest_in_cooldown() and not use_local_primary:
-                wait = float(rest_cooldown_remaining() or 0.0)
+            if rest_in_cooldown("historical") and not use_local_primary:
+                wait = float(rest_cooldown_remaining("historical") or 0.0)
                 cooldown_waits += 1
                 _set_status(
                     current_symbol=str(sym).upper(),
@@ -587,7 +646,7 @@ def run_scan_once(max_symbols: Optional[int] = None, *, scan_mode: str = "daily_
                 if wait > 0:
                     original_sleep(min(wait + 1.0, 60.0))
                 # Skip this symbol if still blocked — do not death-spiral retry into another 45s ban
-                if rest_in_cooldown():
+                if rest_in_cooldown("historical"):
                     logger.warning("Skipping %s during Angel REST cooldown (continue scan)", sym)
                     symbols_done = idx + 1
                     continue

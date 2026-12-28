@@ -58,6 +58,27 @@ class TestScannerFreshness(unittest.TestCase):
             p.stop()
         self.tmp.cleanup()
 
+    def _yahoo(self, last):
+        days = pd.bdate_range(end=pd.Timestamp(last), periods=60)
+        return pd.DataFrame({"timestamp": days, "open": 1.0, "high": 2.0, "low": 0.5, "close": 1.5, "volume": 9})
+
+    def test_prefetch_fills_only_missing_symbols_and_survives_failures(self):
+        _write_daily_csv(os.path.join(self.research, "HAVE.csv"), self.today - timedelta(days=1))
+        asked = []
+
+        def fetch(sym):
+            asked.append(sym)
+            if sym == "BAD":
+                raise RuntimeError("no data")
+            return self._yahoo(self.today)
+
+        with mock.patch.object(sc, "_fetch_yahoo_daily", fetch), mock.patch.object(
+                sc, "_load_scanner_daily_ohlc", lambda s, period_days=50: (
+                    True if os.path.isfile(os.path.join(self.scanner, f"{s}.csv")) else None)):
+            self.assertEqual(sc._prefetch_daily_ohlc(["HAVE", "NEW", "BAD"]), 1)
+        self.assertEqual(sorted(asked), ["BAD", "NEW"])
+        self.assertTrue(os.path.isfile(os.path.join(self.scanner, "NEW.csv")))
+
     def test_recent_candle_window(self):
         self.assertTrue(sc._is_recent_candle(date(2026, 12, 2), self.today))   # yesterday
         self.assertTrue(sc._is_recent_candle(date(2026, 12, 1), self.today))   # one holiday

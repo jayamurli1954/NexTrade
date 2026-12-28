@@ -92,7 +92,7 @@ def test_missed_expiry_exit_is_recorded_once_and_not_carried(tmp_path):
     (ev,) = _events(wed, "missed_expiry_exit")
     assert ev["expiry"] == "2026-12-01"
     old = json.loads((tmp_path / "2026-11-30_positional_straddle_nifty_state.json").read_text())
-    assert old["phase"] == "DONE" and old["exit_reason"] == "missed_expiry_exit"
+    assert old["phase"] == "RECONCILIATION_REQUIRED" and old["exit_reason"] == "missed_expiry_exit"
     again = _strategy(tmp_path, date(2026, 12, 3))
     ev_path = tmp_path / "2026-12-03_positional_straddle_nifty_events.jsonl"
     assert again.s.phase == "WAIT_ENTRY"

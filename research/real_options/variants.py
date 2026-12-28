@@ -63,7 +63,8 @@ class _Book:
         self.legs: List[RealLeg] = []
 
     def fill(self, leg: RealLeg, price: float, side: str) -> float:
-        px = price - self.p.slip if side == "SELL" else price + self.p.slip
+        slip = self.p.wing_slip if leg.side > 0 else self.p.slip
+        px = price - slip if side == "SELL" else price + slip
         px = max(px, 0.05)
         leg.costs += fill_cost(px, self.p.qty, side, self.p.brokerage_per_order)
         return px
@@ -75,9 +76,16 @@ class _Book:
         self.legs.append(leg)
         return leg
 
-    def close(self, leg: RealLeg, price: float, why: str) -> None:
-        leg.exit = self.fill(leg, price, "BUY")
+    def buy(self, opt: str, strike: float, bars: np.ndarray, price: float) -> RealLeg:
+        leg = RealLeg(opt, strike, 1, bars)
+        leg.entry = self.fill(leg, price, "BUY")
+        self.legs.append(leg)
+        return leg
+
+    def close(self, leg: RealLeg, price: float, why: str, minute=None, day=None, field=C) -> None:
+        leg.exit = self.fill(leg, price, "BUY" if leg.side < 0 else "SELL")
         leg.exit_reason = why
+        leg.exit_index, leg.exit_day, leg.exit_field = minute, day, field
 
     def mtm(self, i: int) -> float:
         pts = costs = 0.0
@@ -87,13 +95,13 @@ class _Book:
             costs += lg.costs
         return pts * self.p.qty - costs
 
-    def close_all(self, i: int, field: int, why: str) -> None:
+    def close_all(self, i: int, field: int, why: str, day=None) -> None:
         for lg in self.legs:
             if lg.open:
                 px = _px(lg.bars, i, field)
                 if math.isnan(px):
                     px = _px(lg.bars, max(i - 1, 0), C)
-                self.close(lg, px, why)
+                self.close(lg, px, why, i, day, field)
 
     def result(self, day, expiry, dte, spot0, atm, credit, reason, extra_legs_info=True) -> DayResult:
         gross = sum((lg.exit - lg.entry) * lg.side for lg in self.legs)
@@ -102,8 +110,7 @@ class _Book:
             date=pd.Timestamp(day), expiry=pd.Timestamp(expiry), dte=dte, spot_entry=spot0, atm=atm,
             vix_entry=float("nan"), entry_premium=credit, gross_points=gross, pnl=gross * self.p.qty - costs,
             costs=costs, exit_reason=reason,
-            legs=[{"opt": lg.opt, "strike": lg.strike, "side": lg.side, "entry": round(lg.entry, 2),
-                   "exit": round(lg.exit or 0.0, 2), "why": lg.exit_reason} for lg in self.legs],
+            legs=[lg.research_record() for lg in self.legs],
         )
 
 
@@ -228,10 +235,22 @@ class PositionalStraddleEngine:
         series = [{o: d.series(atm, o) for o in ("CE", "PE")} for d in held]
         if any(s is None for day_s in series for s in day_s.values()):
             return []  # strike left the stored window on a later day
-        if any(math.isnan(_px(series[0][o], i0, O)) for o in ("CE", "PE")):
+        if any(math.isnan(float(series[0][o][i0, O])) for o in ("CE", "PE")):
             return []
         book = _Book(p)
+        wings = {}
+        wing_series = []
+        if p.buy_wings:
+            strikes = {"CE": atm + p.wing_points, "PE": atm - p.wing_points}
+            wing_series = [{o: d.series(strikes[o], o) for o in ("CE", "PE")} for d in held]
+            if any(s is None for day_s in wing_series for s in day_s.values()):
+                return []
+            if any(math.isnan(float(wing_series[0][o][i0, O])) for o in ("CE", "PE")):
+                return []
+            wings = {o: book.buy(o, strikes[o], wing_series[0][o], float(wing_series[0][o][i0, O])) for o in ("CE", "PE")}
         shorts = {o: book.sell(o, atm, series[0][o], _px(series[0][o], i0, O)) for o in ("CE", "PE")}
+        for leg in book.legs:
+            leg.entry_index, leg.entry_day = i0, first.day
         credit = shorts["CE"].entry + shorts["PE"].entry
         lock = ProfitLockTracker(getattr(p, "profit_lock", None))
         reason = None
@@ -239,6 +258,8 @@ class PositionalStraddleEngine:
             last_day = d_idx == len(held) - 1
             for o in ("CE", "PE"):
                 shorts[o].bars = series[d_idx][o]  # same contract, this session's bars
+                if o in wings:
+                    wings[o].bars = wing_series[d_idx][o]
             start = i0 + 1 if d_idx == 0 else 0
             stop_at = min(i_exit, LAST_MIN) if last_day else LAST_MIN + 1
             for i in range(start, stop_at):
@@ -249,23 +270,26 @@ class PositionalStraddleEngine:
                     if np.isnan(bar[H]):
                         continue
                     if bar[H] >= leg.stop:
-                        book.close(leg, max(leg.stop, float(bar[O])), "sl")
+                        book.close(leg, max(leg.stop, float(bar[O])), "sl", i, d.day, C)
+                        if p.sell_wing_on_stop and o in wings and wings[o].open:
+                            book.close(wings[o], _px(wings[o].bars, i, C), "sl_wing", i, d.day, C)
                         other = shorts["PE" if o == "CE" else "CE"]
                         if p.trail_sl_to_cost and other.open:
                             other.stop = min(other.stop, other.entry)
                 if not any(lg.open for lg in shorts.values()):
+                    book.close_all(i, C, "all_sl", d.day)
                     reason = "all_sl"
                     break
                 if needs_mtm(p):
                     why = mtm_exit_reason(p, book.mtm(i), lock)
                     if why:
-                        book.close_all(i, C, why)
+                        book.close_all(i, C, why, d.day)
                         reason = why
                         break
             if reason:
                 break
             if last_day:
-                book.close_all(min(i_exit, LAST_MIN), O, "time")
+                book.close_all(min(i_exit, LAST_MIN), O, "time", d.day)
                 reason = "time"
         if reason == "time" and any(lg.exit_reason == "sl" for lg in book.legs):
             reason = "time_after_sl"

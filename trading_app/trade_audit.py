@@ -196,7 +196,7 @@ def load_options(root: Path = OPTIONS_DIR) -> List[Dict[str, Any]]:
         markers = []
         for e in fills:
             spot = _f(e.get("spot"))
-            if spot is None:
+            if not spot:  # 0 = filled while the index price was unavailable
                 continue
             leg = str(e.get("symbol") or "")[-2:]
             markers.append({"time": _hm(e.get("ts")), "price": spot,

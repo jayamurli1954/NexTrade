@@ -35,7 +35,7 @@ except Exception:
     def rest_in_cooldown():  # type: ignore
         return False
 
-    def trip_rest_cooldown(seconds=30.0, reason="rate_limit"):  # type: ignore
+    def trip_rest_cooldown(seconds=30.0, reason="rate_limit", group=None):  # type: ignore
         pass
 
 logger = logging.getLogger("AngelMarketDataBridge")
@@ -225,6 +225,7 @@ def _rest_ltp(conn, symbol: str, exchange: str = "NSE") -> Optional[Dict[str, An
                 trip_rest_cooldown(
                     300.0,
                     "AG8004 Invalid API Key — whitelist public IP on Trading app / verify ANGEL_API_KEY",
+                    group=None,
                 )
             elif "access" in low or "rate" in low or "too many" in low:
                 trip_rest_cooldown(45.0, msg[:120] or err[:120])

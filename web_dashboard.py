@@ -116,7 +116,7 @@ except Exception:
     def rest_in_cooldown():  # type: ignore
         return False
 
-    def trip_rest_cooldown(seconds=30.0, reason="rate_limit"):  # type: ignore
+    def trip_rest_cooldown(seconds=30.0, reason="rate_limit", group=None):  # type: ignore
         pass
 
 logger = logging.getLogger("NexTradeUnifiedWebApp")
@@ -1832,16 +1832,19 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
 
         if path == "/api/options_paper/report":
             from trading_app.options_paper.report import build_report
+            from trading_app.options_paper.service import get_service
 
             self._set_json_headers(200)
-            self.wfile.write(json.dumps(build_report(), default=str).encode("utf-8"))
+            self.wfile.write(json.dumps(build_report(get_service().log_dir), default=str).encode("utf-8"))
             return
 
         if path == "/api/options_paper/report.xlsx":
             from trading_app.options_paper.report import write_excel
+            from trading_app.options_paper.service import get_service
 
             try:
-                xlsx = write_excel()
+                svc = get_service()
+                xlsx = write_excel(svc.log_dir, out_dir=svc.report_dir)
                 if xlsx is None:
                     self._set_json_headers(404)
                     self.wfile.write(json.dumps({"success": False, "message": "No completed options paper days yet."}).encode("utf-8"))

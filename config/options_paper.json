@@ -2,6 +2,17 @@
   "_comment": "Options paper lane (no broker orders). One Angel login and one quote poll drive all enabled strategies. Keys mirror research/run_timed_straddle_backtest.py flags. Run: python -m trading_app.options_paper.runner --config config/options_paper.json",
   "poll_seconds": 5,
   "auto_start": true,
+  "safety": {
+    "quote_max_age_seconds": 20,
+    "clock_skew_seconds": 5,
+    "outage_seconds": 45,
+    "fetch_timeout_seconds": 15,
+    "heartbeat_timeout_seconds": 60,
+    "max_daily_loss_rupees": 5000,
+    "stop_limit_buffer_pct": 2,
+    "emergency_cutoff": "15:20",
+    "require_defined_risk": false
+  },
   "strategies": [
     {
       "name": "timed_straddle_nifty",

@@ -113,8 +113,11 @@ class PremiumStrangleEngine(TimedStraddleEngine):
 
         legs: List[Leg] = []
         wings: Dict[str, Leg] = {}
-        if p.hedge_points is not None or p.hedge_premium is not None:
-            if p.hedge_premium is not None:
+        if p.buy_wings or p.hedge_points is not None or p.hedge_premium is not None:
+            if p.buy_wings:
+                wing_strikes = [(opt, picks[opt][0] + (p.wing_points if opt == "CE" else -p.wing_points))
+                                for opt in ("CE", "PE")]
+            elif p.hedge_premium is not None:
                 wing_strikes = [(o_, self.pick_wing(o_, picks[o_][0], spot0, vix0, ts0, expiry, p.hedge_premium)[0])
                                 for o_ in ("CE", "PE")]
             else:

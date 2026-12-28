@@ -109,3 +109,17 @@ def test_positional_entry_uses_the_right_session():
     days = [_day(date(2023, 1, d), exp, _flat(24000), opts) for d in (2, 3, 4)] + [_day(exp, exp, _flat(24000), opts)]
     p = PositionalStraddleParams(symbol="NIFTY", entry_days_before_expiry=1)
     assert PositionalStraddleEngine(p).run(days).iloc[0]["date"].date() == date(2023, 1, 4)
+
+
+def test_positional_hedges_are_bought_first_carried_and_sold():
+    exp=date(2023,1,5)
+    first={(24000.,"CE"):_flat(100), (24000.,"PE"):_flat(100), (24300.,"CE"):_flat(10), (23700.,"PE"):_flat(10)}
+    final={(24000.,"CE"):_flat(50), (24000.,"PE"):_flat(50), (24300.,"CE"):_flat(2), (23700.,"PE"):_flat(3)}
+    days=[_day(date(2023,1,4),exp,_flat(24000),first), _day(exp,exp,_flat(24000),final)]
+    p=PositionalStraddleParams(symbol="NIFTY",entry_days_before_expiry=1,buy_wings=True,wing_points=300,slippage_points=0)
+    row=PositionalStraddleEngine(p).run(days).iloc[0]
+    legs=[leg for leg in row["legs"] if "opt" in leg]
+    assert [leg["side"] for leg in legs]==[1,1,-1,-1]
+    assert row["gross_points"]==pytest.approx(85.)
+    del final[(23700.,"PE")]
+    assert PositionalStraddleEngine(p).run([days[0],_day(exp,exp,_flat(24000),final)]).empty

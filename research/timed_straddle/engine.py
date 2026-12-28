@@ -76,7 +76,7 @@ class TimedStraddleEngine:
 
     def _fill(self, leg: Leg, price: float, side: str) -> float:
         """Apply slippage adversely; book costs on the leg. Returns executed price."""
-        slip = self.p.slip
+        slip = self.p.wing_slip if leg.side > 0 else self.p.slip
         px = price - slip if side == "SELL" else price + slip
         px = max(px, 0.05)
         leg.costs += fill_cost(px, self.p.qty, side, self.p.brokerage_per_order)
