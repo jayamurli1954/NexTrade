@@ -2016,9 +2016,10 @@ class UnifiedWebAppHandler(BaseHTTPRequestHandler):
                     "(not the old RELIANCE/HDFCBANK/TCS demo cards)."
                 )
             elif not opps:
+                why = "; ".join(f"{s['symbol']} {s['action']}: {s['reason']}" for s in opp_engine.skipped)
                 message = (
-                    "Analyzer found signals but Angel live LTP is missing for those symbols — "
-                    "waiting for WebSocket/REST quotes."
+                    f"No trade to show: the scan found {len(signals)} signal(s), none passed the checks. "
+                    f"{why or 'Confidence is below 60%.'}"
                 )
             else:
                 message = None

@@ -122,6 +122,13 @@ class TestJournalAnalytics(unittest.TestCase):
             market_context={"india_vix": 11.0, "nifty_change_pct": 0.5},
         )
         self.assertEqual(out, [])
+        self.assertIn("confidence 0.60 < 0.70", eng.skipped[0]["reason"])
+
+        # A missing price is reported as such, and only then.
+        buy = dict(signals[0], action="BUY")
+        self.assertEqual(eng.get_top_opportunities(live_ltp_map={}, signals=[buy]), [])
+        self.assertEqual(eng.skipped, [
+            {"symbol": "RELIANCE", "action": "BUY", "reason": "waiting for a live Angel price"}])
 
     def test_excel_report_sheets(self):
         td = tempfile.mkdtemp()
