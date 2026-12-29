@@ -84,3 +84,14 @@ def test_expiry_only_filter_uses_store_expiry():
     expiry = _day({(24000.0, "CE"): ce, (24000.0, "PE"): pe}, day=date(2024, 1, 11))
     res = RealPriceEngine(p).run([non_expiry, expiry])
     assert list(res["dte"]) == [0]
+
+
+def test_fixed_premium_wings_are_relative_to_shorts_and_missing_wing_skips():
+    contracts = {(24250., "CE"): _flat(45.), (23750., "PE"): _flat(45.),
+                 (24550., "CE"): _flat(10.), (23450., "PE"): _flat(10.)}
+    p = PremiumStrangleParams(symbol="NIFTY", target_premium=45, min_premium=25, max_premium=75,
+                              buy_wings=True, wing_points=300, max_adjustments=0)
+    result = RealPriceEngine(p, paper_selection=True).run([_day(contracts)]).iloc[0]
+    assert {(leg["strike"], leg["side"]) for leg in result["legs"]} == {(24250,-1),(23750,-1),(24550,1),(23450,1)}
+    del contracts[(23450., "PE")]
+    assert RealPriceEngine(p, paper_selection=True).run([_day(contracts)]).empty

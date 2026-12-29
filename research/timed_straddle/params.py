@@ -43,6 +43,7 @@ class TimedStraddleParams:
 
     # Execution realism
     slippage_points: Optional[float] = None  # per leg per fill, adverse (None = symbol default)
+    wing_slippage_points: Optional[float] = None  # sensitivity for protective long options only
     brokerage_per_order: float = 20.0
 
     # Pricing
@@ -66,6 +67,10 @@ class TimedStraddleParams:
         if self.slippage_points is not None:
             return float(self.slippage_points)
         return DEFAULT_SLIPPAGE_POINTS[self.symbol]
+
+    @property
+    def wing_slip(self) -> float:
+        return self.slip if self.wing_slippage_points is None else float(self.wing_slippage_points)
 
     def to_dict(self) -> Dict[str, Any]:
         d = asdict(self)

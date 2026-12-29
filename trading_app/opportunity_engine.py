@@ -94,6 +94,8 @@ class OpportunityEngine:
         self.ticket_engine = TradeTicketEngine()
         # No hardcoded symbol templates — analyzer drives selection
         self.templates: List[Any] = []
+        # Why the last call left signals out: [{"symbol", "action", "reason"}]
+        self.skipped: List[Dict[str, str]] = []
 
     def signals_to_opportunities(
         self,
@@ -115,6 +117,7 @@ class OpportunityEngine:
         live_ltp_map = live_ltp_map or {}
         market_context = market_context or {}
         out: List[TradeOpportunity] = []
+        self.skipped = []
 
         ranked = sorted(
             [s for s in signals if s and float(s.get("confidence") or 0) >= min_confidence],
@@ -135,6 +138,7 @@ class OpportunityEngine:
                 ok_mb, mb_reason = allow_momentum_breakdown_signal(sig, market_context)
                 if not ok_mb:
                     logger.info("Skip %s SELL: %s", symbol, mb_reason)
+                    self.skipped.append({"symbol": symbol, "action": action, "reason": mb_reason})
                     continue
 
             q = live_ltp_map.get(symbol) or {}
@@ -146,6 +150,7 @@ class OpportunityEngine:
 
             # Fail closed: require Angel quote for displayable entry
             if angel_ltp <= 0 or not src.startswith("ANGEL"):
+                self.skipped.append({"symbol": symbol, "action": action, "reason": "waiting for a live Angel price"})
                 continue
 
             try:

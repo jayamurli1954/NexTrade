@@ -146,7 +146,7 @@ class PaperTradingSimulator:
         exit_prices: Optional[Dict[str, float]] = None,
     ) -> List[Tuple[str, PositionStatus, float, str]]:
         """
-        Angel One MIS parity: close open positions with exit_on_market_close at/after 15:15 IST.
+        Angel One MIS parity: close open positions with exit_on_market_close at/after INTRADAY_SQUARE_OFF IST (15:20).
         INTRADAY/SCALPING styles only. `now` should be timezone-aware IST datetime when provided.
         """
         from datetime import datetime

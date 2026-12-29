@@ -11,6 +11,11 @@ Per day:
      matches the surviving short leg's current premium (or ``target_premium`` if none survives),
      up to ``max_adjustments`` re-entries per day. Optional stop-to-cost on the survivor.
   4. Position MTM target / max loss, then hard time exit.
+
+   IMPORTANT: Re-entries can be cost-negative. Backtest (Dec 2026) showed that a leg's
+   round-trip cost (bid/ask slippage, flat per-order brokerage, STT on the sell premium,
+   exchange charges and GST) often exceeds the expected re-entry profit. Use paper lane max_adjustments=0 for now.
+   Re-enable only after re-validating edge > cost in current market regime.
 """
 
 from __future__ import annotations
@@ -108,8 +113,11 @@ class PremiumStrangleEngine(TimedStraddleEngine):
 
         legs: List[Leg] = []
         wings: Dict[str, Leg] = {}
-        if p.hedge_points is not None or p.hedge_premium is not None:
-            if p.hedge_premium is not None:
+        if p.buy_wings or p.hedge_points is not None or p.hedge_premium is not None:
+            if p.buy_wings:
+                wing_strikes = [(opt, picks[opt][0] + (p.wing_points if opt == "CE" else -p.wing_points))
+                                for opt in ("CE", "PE")]
+            elif p.hedge_premium is not None:
                 wing_strikes = [(o_, self.pick_wing(o_, picks[o_][0], spot0, vix0, ts0, expiry, p.hedge_premium)[0])
                                 for o_ in ("CE", "PE")]
             else:

@@ -40,16 +40,31 @@ class RealLeg(Leg):
     def __init__(self, opt, strike, side, bars: np.ndarray):
         super().__init__(opt, strike, side, 0.0)
         self.bars = bars
+        self.entry_index = None
+        self.exit_index = None
+        self.entry_day = None
+        self.exit_day = None
+        self.exit_field = O
+
+    def research_record(self):
+        return {"opt": self.opt, "strike": self.strike, "side": self.side, "entry": round(self.entry, 2),
+                "exit": round(self.exit or 0.0, 2), "why": self.exit_reason,
+                "entry_index": self.entry_index, "exit_index": self.exit_index,
+                "entry_day": str(self.entry_day) if self.entry_day else None,
+                "exit_day": str(self.exit_day) if self.exit_day else None, "exit_field": self.exit_field,
+                "entry_raw": self.entry, "exit_raw": self.exit, "costs": self.costs}
 
 
 class RealPriceEngine:
-    def __init__(self, params: TimedStraddleParams):
+    def __init__(self, params: TimedStraddleParams, paper_selection: bool = False):
         self.p = params
         self.is_strangle = isinstance(params, PremiumStrangleParams)
+        self.paper_selection = paper_selection
 
     # ------------------------------------------------------------------ fills
     def _fill(self, leg: Leg, price: float, side: str) -> float:
-        px = price - self.p.slip if side == "SELL" else price + self.p.slip
+        slip = self.p.wing_slip if leg.side > 0 else self.p.slip
+        px = price - slip if side == "SELL" else price + slip
         px = max(px, 0.05)
         leg.costs += fill_cost(px, self.p.qty, side, self.p.brokerage_per_order)
         return px
@@ -68,10 +83,13 @@ class RealPriceEngine:
                       lo: float, hi: float, beyond: Optional[float] = None) -> Optional[Tuple[float, np.ndarray, float]]:
         best = None
         for k in day.available(opt):
+            offset = (k - (beyond if beyond is not None else atm)) * (1 if opt == "CE" else -1) / self.p.strike_step
+            if self.paper_selection and not ((1 <= offset <= 24) if beyond is not None else (-3 <= offset <= 12)):
+                continue
             if beyond is not None:
                 if (opt == "CE" and k <= beyond) or (opt == "PE" and k >= beyond):
                     continue
-            elif (opt == "CE" and k < atm) or (opt == "PE" and k > atm):
+            elif not self.paper_selection and ((opt == "CE" and k < atm) or (opt == "PE" and k > atm)):
                 continue  # shorts: ATM or OTM only (as in the synthetic engine)
             bars = day.series(k, opt)
             px = bars[i, O]
@@ -127,13 +145,16 @@ class RealPriceEngine:
             short_strikes = {}
             for o, k in (("CE", atm + p.points_from_atm), ("PE", atm - p.points_from_atm)):
                 bars = day.series(k, o)
-                if bars is None or np.isnan(self._px(bars, i0, O)):
+                if bars is None or np.isnan(bars[i0, O]):
                     return None
                 short_strikes[o] = (k, bars)
 
         # --- choose wings / hedges (bought first)
         wing_specs: List[Tuple[str, float]] = []
-        if self.is_strangle and p.hedge_premium is not None:
+        if p.buy_wings:
+            wing_specs = [(o, short_strikes[o][0] + (p.wing_points if o == "CE" else -p.wing_points))
+                          for o in ("CE", "PE")]
+        elif self.is_strangle and p.hedge_premium is not None:
             for o in ("CE", "PE"):
                 w = self._premium_pick(day, o, atm, i0, p.hedge_premium, 0.0, 1e9, beyond=short_strikes[o][0])
                 if w is not None:
@@ -143,18 +164,17 @@ class RealPriceEngine:
                 k = self._nearest_strike(day, o, tgt)
                 if k is not None:
                     wing_specs.append((o, k))
-        elif not self.is_strangle and p.buy_wings:
-            for o, tgt in (("CE", short_strikes["CE"][0] + p.wing_points), ("PE", short_strikes["PE"][0] - p.wing_points)):
-                k = self._nearest_strike(day, o, tgt)
-                if k is not None:
-                    wing_specs.append((o, k))
+        expected_wings = p.buy_wings or (self.is_strangle and (p.hedge_premium is not None or p.hedge_points is not None))
+        if expected_wings and len(wing_specs) != 2:
+            return None
         for o, k in wing_specs:
             bars = day.series(k, o)
-            px = self._px(bars, i0, O)
-            if math.isnan(px):
-                continue
+            if bars is None or math.isnan(float(bars[i0, O])):
+                return None
+            px = float(bars[i0, O])
             w = RealLeg(o, k, +1, bars)
             w.entry = self._fill(w, px, "BUY")
+            w.entry_index, w.entry_day = i0, day.day
             wings[o] = w
             legs.append(w)
 
@@ -162,6 +182,7 @@ class RealPriceEngine:
             k, bars = short_strikes[o]
             leg = RealLeg(o, k, -1, bars)
             leg.entry = self._fill(leg, self._px(bars, i0, O), "SELL")
+            leg.entry_index, leg.entry_day = i0, day.day
             leg.stop = leg.entry * (1.0 + p.sl_pct / 100.0)
             shorts[o] = leg
             legs.append(leg)
@@ -194,10 +215,12 @@ class RealPriceEngine:
                         leg.exit_reason = exited = "target"
                 if exited is None:
                     continue
+                leg.exit_index, leg.exit_day, leg.exit_field = i, day.day, C
                 if exited == "sl" and sell_wing_on_stop and o in wings and wings[o].open:
                     w = wings[o]
                     w.exit = self._fill(w, self._px(w.bars, i, C), "SELL")
                     w.exit_reason = "sl_wing"
+                    w.exit_index, w.exit_day, w.exit_field = i, day.day, C
                 other = shorts["PE" if o == "CE" else "CE"]
                 if exited == "sl" and p.trail_sl_to_cost and other.open:
                     other.stop = min(other.stop, other.entry)
@@ -219,6 +242,7 @@ class RealPriceEngine:
                     if pick is not None:
                         new = RealLeg(o, float(pick[0]), -1, pick[1])
                         new.entry = self._fill(new, float(best), "SELL")
+                        new.entry_index, new.entry_day = i, day.day
                         new.stop = new.entry * (1.0 + p.sl_pct / 100.0)
                         legs.append(new)
                         shorts[o] = new
@@ -247,8 +271,7 @@ class RealPriceEngine:
             date=pd.Timestamp(day.day), expiry=pd.Timestamp(day.expiry), dte=dte, spot_entry=spot0, atm=atm,
             vix_entry=float("nan"), entry_premium=credit, gross_points=gross, pnl=gross * p.qty - costs,
             costs=costs, exit_reason=reason,
-            legs=[{"opt": lg.opt, "strike": lg.strike, "side": lg.side, "entry": round(lg.entry, 2),
-                   "exit": round(lg.exit or 0.0, 2), "why": lg.exit_reason} for lg in legs],
+            legs=[lg.research_record() for lg in legs],
         )
 
     def _mtm(self, legs: List[RealLeg], i: int) -> float:
@@ -267,3 +290,4 @@ class RealPriceEngine:
                     px = self._px(lg.bars, max(i - 1, 0), C)
                 lg.exit = self._fill(lg, px, "BUY" if lg.side < 0 else "SELL")
                 lg.exit_reason = why
+                lg.exit_index, lg.exit_day, lg.exit_field = i, lg.entry_day, field

@@ -8,6 +8,10 @@ candidates, if hedging) -> READY -> OPEN -> DONE / SKIPPED.
 Fills at the real quote (sell at bid, buy at ask). Short legs: stop on LTP >= entry x (1+sl%),
 optional target on LTP <= entry x (1-target%). An exited short is not re-entered in this V1
 (``max_adjustments`` is ignored here). Hedges are held until the position closes.
+
+NOTE: Re-entries deliberately disabled. Backtest (Dec 2026) showed a leg's round-trip cost
+(bid/ask slippage, flat per-order brokerage, STT on the sell premium, exchange charges and GST)
+exceeds the recoverable profit on a re-entered leg. No config toggle currently planned; re-enable only after cost-reanalysis.
 """
 
 from __future__ import annotations
@@ -63,11 +67,15 @@ class PremiumStranglePaper(TimedStraddlePaper):
     def on_tick(self, now: datetime, quotes: Dict[str, Quote]) -> None:
         if self.done:
             return
+        if self.exit_pending:
+            super().on_tick(now, quotes)
+            return
         spot_q = quotes.get(INDEX_TOKENS[self.p.symbol])
         vix_q = quotes.get(INDEX_TOKENS["INDIAVIX"])
-        if spot_q is None or spot_q.ltp <= 0:
-            return
-        spot, vix = spot_q.ltp, (vix_q.ltp if vix_q else None)
+        spot = spot_q.ltp if spot_q else 0.0
+        if spot <= 0 and self.s.phase != "OPEN":
+            return  # entries need the index; stops, targets and loss limits only need leg prices
+        vix = vix_q.ltp if vix_q else None
         m = self._mins(now)
         entry_m = self.p.entry_hm[0] * 60 + self.p.entry_hm[1]
         exit_m = self.p.exit_hm[0] * 60 + self.p.exit_hm[1]
@@ -104,7 +112,17 @@ class PremiumStranglePaper(TimedStraddlePaper):
                 return  # quotes incomplete or nothing in the band yet; retry next poll (within grace)
             self.s.extra["shorts"] = picks
             self.ledger.event("shorts_selected", **{o: f"{p_[2]}@{p_[4]}" for o, p_ in picks.items()})
-            if self.p.hedge_premium is None:
+            if self.p.buy_wings:
+                expiry = date.fromisoformat(self.s.expiry)
+                wings = {}
+                for opt in ("CE", "PE"):
+                    strike = picks[opt][1] + (self.p.wing_points if opt == "CE" else -self.p.wing_points)
+                    contract = self.chain.get(self.p.symbol, expiry, strike, opt)
+                    if contract is None:
+                        return self._skip(f"wing_contract_missing_{opt}_{strike:g}")
+                    wings[opt] = (opt, strike, contract.symbol, contract.token)
+                self._build_legs(picks, wings)
+            elif self.p.hedge_premium is None:
                 self._build_legs(picks, None)
             else:
                 hc = (self._candidates("CE", picks["CE"][1], HEDGE_SEARCH)
@@ -133,6 +151,7 @@ class PremiumStranglePaper(TimedStraddlePaper):
 
         if self.s.phase != "OPEN":
             return
+        self._track_mtm(quotes, now)
         if m >= exit_m:
             self._close_all(quotes, spot, vix, now, "time")
             return
@@ -141,8 +160,10 @@ class PremiumStranglePaper(TimedStraddlePaper):
             q = quotes.get(leg.token)
             if q is None:
                 continue
-            if q.ltp >= leg.stop:
+            if self.protection_buffer_pct is None and q.ltp >= leg.stop:
                 self._fill(leg, q, "BUY", spot, vix, now, False, "sl")
+                if leg.open:
+                    continue
                 if self.p.trail_sl_to_cost:
                     for other in self.s.legs:
                         if other.side < 0 and other.open:

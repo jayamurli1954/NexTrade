@@ -134,9 +134,10 @@ def main(argv=None) -> int:
             max_premium=args.max_premium if args.max_premium is not None else 1.5 * tp,
             max_adjustments=args.adjustments, leg_target_pct=args.leg_target_pct,
             adjust_on_target=not args.no_adjust_on_target, hedge_points=args.hedge,
-            hedge_premium=args.hedge_premium, max_dte=0 if args.expiry_day_only else None,
+            hedge_premium=args.hedge_premium, buy_wings=args.wings is not None, wing_points=args.wings or 500.0,
+            max_dte=0 if args.expiry_day_only else None,
         )
-        hedged = args.hedge is not None or args.hedge_premium is not None
+        hedged = args.wings is not None or args.hedge is not None or args.hedge_premium is not None
     else:
         params = TimedStraddleParams(
             **common, sl_pct=args.sl_pct if args.sl_pct is not None else 25.0,

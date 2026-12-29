@@ -107,7 +107,7 @@ self.newsapi_key = os.getenv('NEWSAPI_KEY', None)
    - ✅ Liquidity ratios
    - ✅ Uses yfinance for NSE/BSE stocks
 
-3. **analyzer_config.json** (NEW: `config/analyzer_config.json`)
+3. **analyzer_config.json** (project root; the only settings file the scanner reads)
    - ✅ All parameters externalized
    - ✅ ATR multipliers configurable
    - ✅ Risk management settings
@@ -206,7 +206,7 @@ def __init__(self, parent, conn_mgr, paper_trading_tab=None):
     # ✅ Create real analyzer (not mock!)
     self.analyzer = EnhancedAnalyzer(
         data_provider=conn_mgr,
-        config_file='config/analyzer_config.json'
+        config_file='analyzer_config.json'
     )
     
     self.init_ui()

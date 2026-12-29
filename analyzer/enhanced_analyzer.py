@@ -128,7 +128,7 @@ class EnhancedAnalyzer:
                 self.fundamentals_enabled = False
 
     def _load_config(self, config_file):
-        """Load configuration from file(s). Merges config/analyzer_config.json when present."""
+        """Load configuration from file(s). analyzer_config.json in the project root is the only default."""
         cfg: dict = {}
 
         def _merge_file(path: str) -> None:
@@ -153,7 +153,6 @@ class EnhancedAnalyzer:
 
         root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
         _merge_file(os.path.join(root, "analyzer_config.json"))
-        _merge_file(os.path.join(root, "config", "analyzer_config.json"))
         if config_file:
             _merge_file(config_file)
 
@@ -411,7 +410,7 @@ class EnhancedAnalyzer:
         try:
             try:
                 from trading_app.angel_rest_limiter import rest_in_cooldown
-                if rest_in_cooldown():
+                if rest_in_cooldown("historical"):
                     return None
             except Exception:
                 pass

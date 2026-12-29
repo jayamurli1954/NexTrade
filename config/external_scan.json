@@ -1,0 +1,11 @@
+{
+  "enabled": true,
+  "index": "nifty500",
+  "run_daily_scan": true,
+  "orb_at": "10:15",
+  "or_minutes": 15,
+  "max_replays_per_day": 15,
+  "replays": 300,
+  "until": "15:20",
+  "poll_seconds": 60
+}

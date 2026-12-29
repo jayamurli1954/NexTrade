@@ -141,6 +141,53 @@ def test_force_close_squares_off(tmp_path, chain):
     assert s.done and s.s.exit_reason == "manual_stop"
 
 
+def test_missed_exit_recovered_from_original_ledger_without_new_entry(tmp_path, chain):
+    from trading_app.options_paper.runner import build_strategies
+    from trading_app.options_paper.ledger import unresolved_states
+    prior = date(2026, 11, 23)
+    spec = {"name": "t", "type": "timed_straddle", "symbol": "NIFTY"}
+    old = TimedStraddlePaper(TimedStraddleParams(symbol="NIFTY"), chain,
+                             PaperLedger("t", prior, tmp_path), prior, name="t")
+    old.on_tick(datetime(2026, 11, 23, 9, 20), ticks(24000, 100, 100))
+    old.on_tick(datetime(2026, 11, 23, 15, 15), {SPOT: Quote(SPOT, 24000), "1001": q("1001", 80)})
+    assert old.s.legs[0].exit == 80.25 and old.s.legs[1].exit is None
+    (recovery,) = build_strategies([spec], chain, DAY, log_dir=tmp_path)
+    assert recovery.exit_pending and recovery.entry_date == prior.isoformat()
+    assert recovery.watch_from_hm == (9, 15)
+    assert recovery.s.legs[0].exit == 80.25
+    stale = Quote("1002", 60, feed_time=datetime(2026, 11, 23, 15, 0))
+    recovery.on_tick(datetime(2026, 11, 24, 9, 15), {"1002": stale})
+    assert recovery.s.legs[1].exit is None
+    recovery.on_tick(datetime(2026, 11, 24, 9, 15),
+                     {"1002": Quote("1002", 60, 59.75, 60.25, datetime(2026, 11, 24, 9, 15))})
+    assert recovery.done and recovery.s.legs[1].exit == 60.25
+    assert not list(unresolved_states(tmp_path, DAY))
+    rows = list(csv.DictReader((tmp_path / "summary.csv").open()))
+    assert rows[0]["entry_date"] == prior.isoformat() and rows[0]["exit_date"] == DAY.isoformat()
+    (restarted,) = build_strategies([spec], chain, DAY, log_dir=tmp_path)
+    assert restarted.s.phase == "SKIPPED" and restarted.s.exit_reason == "prior_exit_pending"
+
+
+def test_expired_position_requires_verified_settlement(tmp_path, chain):
+    from trading_app.options_paper.reconcile import reconcile
+    from trading_app.options_paper.report import unresolved_report
+    s, _ = _strategy(tmp_path, chain)
+    s.on_tick(datetime(2026, 11, 24, 9, 20), ticks(24000, 100, 100))
+    tomorrow = date(2026, 11, 25)
+    assert len(unresolved_report(tmp_path, tomorrow)) == 2
+    assert unresolved_report(tmp_path, tomorrow)[0]["status"] == "RECONCILIATION_REQUIRED"
+    spec = {"name": "t", "type": "timed_straddle", "symbol": "NIFTY"}
+    with pytest.raises(ValueError):
+        reconcile(spec, DAY, {}, "synthetic settlement report", root=tmp_path, today=tomorrow)
+    prices = {s.s.legs[0].symbol: 0, s.s.legs[1].symbol: 25.0}
+    reconcile(spec, DAY, prices, "synthetic settlement report", root=tmp_path, today=tomorrow)
+    assert unresolved_report(tmp_path, tomorrow) == []
+    state = s.ledger.load_state()
+    assert state["phase"] == "DONE" and [leg["exit"] for leg in state["legs"]] == [0, 25.0]
+    with pytest.raises(ValueError):
+        reconcile(spec, DAY, prices, "synthetic settlement report", root=tmp_path, today=tomorrow)
+
+
 # ---------------------------------------------------------------- premium strangle paper + multi-strategy runner
 from research.timed_straddle.strangle import PremiumStrangleParams
 from trading_app.options_paper.premium_strangle import PremiumStranglePaper
@@ -187,6 +234,17 @@ def test_expiry_only_strategy_skips_non_expiry_day(tmp_path):
     s = _pstrat(tmp_path, chain, day=date(2026, 11, 20))
     s.on_tick(datetime(2026, 11, 20, 10, 0), _all_quotes(tm))
     assert s.s.phase == "SKIPPED" and s.s.exit_reason.startswith("not_trading_day")
+
+
+def test_premium_strangle_fixed_hedges_are_beyond_selected_shorts(tmp_path):
+    chain, tm = _chain_with_strikes()
+    s = _pstrat(tmp_path, chain, buy_wings=True, wing_points=300, hedge_premium=None)
+    for sec in (0, 5, 10):
+        s.on_tick(datetime(2026, 11, 24, 10, 0, sec), _all_quotes(tm))
+    assert s.s.phase == "OPEN" and len(s.s.legs) == 4
+    legs = {(leg.opt, leg.side): leg for leg in s.s.legs}
+    assert legs["CE", 1].strike - legs["CE", -1].strike == 300
+    assert legs["PE", -1].strike - legs["PE", 1].strike == 300
 
 
 def test_expiry_strangle_selects_by_premium_hedges_then_enters(tmp_path):
@@ -305,7 +363,10 @@ def test_lane_lock_blocks_second_owner_and_expires(tmp_path):
     a.release()
     assert b.acquire()
     stale = LaneLock("x", path=tmp_path / "l.lock", stale_sec=0.0)   # heartbeat considered stale immediately
+    assert not stale.acquire()  # a stale heartbeat alone must not permit a second active writer
+    b.release()
     assert stale.acquire()
+    stale.release()
 
 
 def _svc(tmp_path, specs):
@@ -331,6 +392,33 @@ def test_service_toggle_and_status(tmp_path):
     assert st["config"][0]["enabled"] is True and st["running"] is False and st["mode"] == "PAPER_NO_ORDERS"
     with pytest.raises(KeyError):
         svc.set_enabled("missing", True)
+
+
+def test_service_status_mirrors_external_runner_state(tmp_path):
+    import json
+    from trading_app.options_paper.lock import LaneLock
+
+    specs = [{"name": "a", "type": "timed_straddle", "enabled": True, "symbol": "NIFTY"},
+             {"name": "b", "type": "timed_straddle", "enabled": True, "symbol": "NIFTY"}]
+    svc = _svc(tmp_path, specs)
+    svc.log_dir.mkdir(parents=True, exist_ok=True)
+    today = date.today().isoformat()
+    (svc.log_dir / f"{today}_a_events.jsonl").write_text(
+        json.dumps({"ts": f"{today}T09:20:00", "strategy": "a", "kind": "skipped", "reason": "entry_window_missed"}) + "\n")
+    (svc.log_dir / f"{today}_a_state.json").write_text(
+        json.dumps({"phase": "SKIPPED", "exit_reason": "entry_window_missed", "legs": []}))
+    (svc.log_dir / f"{today}_b_events.jsonl").write_text(
+        json.dumps({"ts": f"{today}T09:44:00", "strategy": "b", "kind": "start"}) + "\n")
+    other = LaneLock("scheduled_or_cli", path=svc.log_dir / "runner.lock")
+    assert other.acquire()
+    try:
+        st = svc.status()
+        assert st["running_elsewhere"]["owner"] == "scheduled_or_cli"
+        got = {r["name"]: r for r in st["strategies"]}
+        assert got["a"]["phase"] == "SKIPPED" and got["a"]["reason"] == "entry_window_missed"
+        assert got["b"]["phase"] == "WAIT_ENTRY"
+    finally:
+        other.release()
 
 
 def test_service_start_stop_squares_off_and_releases_lock(tmp_path, monkeypatch):
@@ -370,6 +458,7 @@ def test_service_start_stop_squares_off_and_releases_lock(tmp_path, monkeypatch)
         _time.sleep(0.02)
     assert not svc.running
     assert svc.status()["strategies"][0]["reason"] == "manual_stop"
+    assert list((svc.log_dir / "reports").glob("Options_Paper_Report_*.xlsx"))
     assert other.acquire()                             # lock released
 
 
@@ -392,6 +481,79 @@ def test_auto_start_rules(tmp_path):
     held.release()
     assert svc.auto_start_tick(datetime(2026, 11, 25, 9, 5))["success"]       # next day, free -> fires
     assert svc.status()["auto_start"] is True
+
+
+def test_transient_connect_failure_does_not_trip_safety_and_allows_retry(tmp_path, monkeypatch):
+    import trading_app.options_paper.service as service_mod
+    import trading_app.options_paper.runner as runner_mod
+    from trading_app.options_paper.safety import read_safety
+    from datetime import date as _date
+
+    class FakeDate(_date):
+        @classmethod
+        def today(cls):
+            return DAY
+
+    monkeypatch.setattr(service_mod, "date", FakeDate)
+    monkeypatch.setattr(runner_mod, "build_model_pricer", lambda: None)
+
+    cfg = tmp_path / "options_paper.json"
+    cfg.write_text(_json.dumps({
+        "poll_seconds": 0.01,
+        "auto_start": True,
+        "safety": {"quote_max_age_seconds": 20},
+        "strategies": [{"name": "a", "type": "timed_straddle", "enabled": True, "symbol": "NIFTY",
+                        "entry": "09:59", "exit": "23:58"}],
+    }))
+    chain = OptionChainIndex.from_token_map(TOKEN_MAP)
+    attempts = {"n": 0}
+
+    def flaky_connect():
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise RuntimeError("Angel login failed: NameResolutionError")
+        return object(), chain
+
+    class Src:
+        def __init__(self, api):
+            pass
+
+        def fetch(self, nse, nfo):
+            from dataclasses import replace
+            return {k: replace(q, feed_time=datetime(2026, 11, 24, 10, 0))
+                    for k, q in ticks(24000, 100, 100).items()}
+
+    svc = OptionsPaperService(config_path=cfg, log_dir=tmp_path / "logs",
+                              connect=flaky_connect, quote_source_factory=Src)
+    orig_run = runner_mod.run_strategies
+    monkeypatch.setattr(runner_mod, "run_strategies",
+                        lambda strats, qs, today, poll, **kw: orig_run(
+                            strats, qs, today, poll, **{**kw, "clock": lambda: datetime(2026, 11, 24, 10, 0)}))
+
+    # First auto-start fails at connect(): must not poison safety.json
+    assert svc.auto_start_tick(datetime(2026, 11, 24, 9, 28))["success"]
+    for _ in range(100):
+        if not svc.running:
+            break
+        _time.sleep(0.02)
+    assert not svc.running
+    assert "Angel login failed" in (svc.status()["error"] or "")
+    assert not read_safety(svc.log_dir, DAY).get("trip_reason")
+
+    # Cooldown prevents immediate hammer, then clearing cooldown allows retry and entry
+    assert svc.auto_start_tick(datetime(2026, 11, 24, 9, 28, 10)) is None
+    svc._retry_after = 0.0
+    assert svc.auto_start_tick(datetime(2026, 11, 24, 9, 30))["success"]
+    for _ in range(200):
+        if svc.status()["strategies"] and svc.status()["strategies"][0]["phase"] == "OPEN":
+            break
+        _time.sleep(0.02)
+    assert svc.status()["strategies"][0]["phase"] == "OPEN"
+    svc.stop()
+    for _ in range(200):
+        if not svc.running:
+            break
+        _time.sleep(0.02)
 
 
 # ---------------------------------------------------------------- daily / cumulative report
@@ -429,7 +591,7 @@ def test_report_daily_cumulative_drawdown_and_excel(tmp_path):
     assert a["win_rate_pct"] == 50.0 and a["worst_day"] == -1200
     x = write_excel(tmp_path, out_dir=tmp_path / "out")
     wb = openpyxl.load_workbook(x)
-    assert wb.sheetnames == ["Summary", "Daily & Cumulative", "Strategy-days", "Legs"]
+    assert wb.sheetnames == ["Summary", "Daily & Cumulative", "Strategy-days", "Legs", "Quote outages"]
     assert wb["Legs"].max_row == 2
 
 
@@ -478,3 +640,58 @@ def test_bn_monthly_straddle_trades_inside_window(tmp_path):
     assert ce.stop == round(ce.entry * 1.35, 2)
     s.on_tick(datetime(2026, 12, 17, 10, 0), _bn_ticks(61500, 850, 300))   # CE through stop, no trail
     assert ce.exit_reason == "sl" and pe.stop == round(pe.entry * 1.35, 2)
+
+
+def test_mtm_peak_and_low_recorded_with_times(tmp_path, chain):
+    """Today's shape: one leg stops, survivor decays (MTM peaks), then bounces back before 15:15."""
+    s, root = _strategy(tmp_path, chain)
+    s.on_tick(datetime(2026, 11, 24, 9, 20), ticks(24000, 100, 100))
+    s.on_tick(datetime(2026, 11, 24, 9, 21), ticks(24000, 100, 100))      # enter 99.75 / 99.75
+    s.on_tick(datetime(2026, 11, 24, 9, 40), ticks(23850, 70, 126))       # PE stopped at 126.25
+    s.on_tick(datetime(2026, 11, 24, 11, 30), ticks(23700, 30, 150))      # CE decays: MTM peak
+    s.on_tick(datetime(2026, 11, 24, 13, 0), ticks(23800, 60, 140))       # gives some back
+    s.on_tick(datetime(2026, 11, 24, 15, 15), ticks(23820, 55, 135))      # time exit
+    assert s.done
+    row = list(csv.DictReader((root / "summary.csv").open()))[0]
+    peak, low, net = float(row["mtm_peak"]), float(row["mtm_low"]), float(row["net_pnl"])
+    assert row["mtm_peak_time"].endswith("11:30:00")
+    assert peak > net > low
+    # peak = (99.75-30.25 on CE) + (99.75-126.25 on PE), marked at ask, net of charges so far
+    assert peak == pytest.approx(((99.75 - 30.25) + (99.75 - 126.25)) * 65 - _charges_at_peak(s), abs=1.0)
+    done = [e for e in map(__import__("json").loads, (root / "2026-11-24_t_events.jsonl").open())
+            if e["kind"] == "day_done"][0]
+    assert done["mtm_peak"] == float(row["mtm_peak"])
+
+
+def _charges_at_peak(s):
+    ce, pe = s.s.legs
+    # entry charges on both legs + the PE stop-out fill; CE exit charge came later
+    from research.timed_straddle.costs import fill_cost
+    return (fill_cost(ce.entry, s.p.qty, "SELL", s.p.brokerage_per_order)
+            + fill_cost(pe.entry, s.p.qty, "SELL", s.p.brokerage_per_order)
+            + fill_cost(pe.exit, s.p.qty, "BUY", s.p.brokerage_per_order))
+
+
+def test_mtm_peak_survives_restart(tmp_path, chain):
+    s, _ = _strategy(tmp_path, chain)
+    s.on_tick(datetime(2026, 11, 24, 9, 20), ticks(24000, 100, 100))
+    s.on_tick(datetime(2026, 11, 24, 9, 21), ticks(24000, 100, 100))
+    s.on_tick(datetime(2026, 11, 24, 10, 0), ticks(24000, 60, 60))        # both decay: peak
+    peak = s.s.extra["mtm_peak"]
+    again, _ = _strategy(tmp_path, chain)
+    again.on_tick(datetime(2026, 11, 24, 10, 5), ticks(24000, 90, 90))    # lower MTM after restart
+    assert again.s.extra["mtm_peak"] == peak
+
+
+def test_report_giveback_uses_only_rows_with_peak(tmp_path):
+    from trading_app.options_paper.report import load_summary, strategy_stats
+    import pandas as pd
+    pd.DataFrame([  # first row is from before peaks were logged: blank mtm_peak
+        {"date": "2026-11-23", "strategy": "a", "net_pnl": 4629.81, "charges": 115,
+         "fill_vs_model_points": "", "mtm_peak": ""},
+        {"date": "2026-12-03", "strategy": "a", "net_pnl": 1541.84, "charges": 135,
+         "fill_vs_model_points": "", "mtm_peak": 4600.0},
+    ]).to_csv(tmp_path / "summary.csv", index=False)
+    st = {r["strategy"]: r for r in strategy_stats(load_summary(tmp_path))}
+    assert st["a"]["days_with_peak"] == 1
+    assert st["a"]["avg_giveback"] == pytest.approx(4600.0 - 1541.84)

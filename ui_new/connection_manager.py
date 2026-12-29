@@ -1028,6 +1028,7 @@ class ConnectionManager:
                                 'timestamp': now,
                                 'token': token,
                                 'received_ts': now,
+                                'exchange_ts': (float(message.get('exchange_timestamp') or 0) / 1000.0) or None,
                             }
                             self.last_tick_ts = now
         except Exception as e:
@@ -1092,11 +1093,8 @@ class ConnectionManager:
                 token = self.token_map.get(key)
 
             if token:
-                # Special handling for indices - NSE indices use NFO exchange type for WebSocket
-                symbol_upper = symbol.upper()
-                if symbol_upper in ["NIFTY", "BANKNIFTY", "NIFTY50", "FINNIFTY", "MIDCPNIFTY", "INDIAVIX"]:
-                    exchange_type = 2  # NFO for NSE indices
-                elif exchange_upper == "NSE":
+                # NSE indices (999260xx tokens) stream on the NSE cash segment, like NSE stocks.
+                if exchange_upper == "NSE":
                     exchange_type = 1
                 elif exchange_upper == "NFO":
                     exchange_type = 2
@@ -1334,7 +1332,7 @@ class ConnectionManager:
                 try:
                     from trading_app.angel_rest_limiter import _looks_rate_limited, trip_rest_cooldown
                     if _looks_rate_limited(error_msg):
-                        trip_rest_cooldown(45.0, str(error_msg)[:120])
+                        trip_rest_cooldown(45.0, str(error_msg)[:120], group="historical")
                 except Exception:
                     pass
                 return pd.DataFrame()
